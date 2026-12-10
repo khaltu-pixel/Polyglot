@@ -1,0 +1,50 @@
+import tempfile, unittest, threading
+from pathlib import Path
+from types import SimpleNamespace
+from core import Engine
+
+class Tokenizer:
+ def encode(self,s):return list(s.strip())
+ def convert_ids_to_tokens(self,x):return x
+ def convert_tokens_to_ids(self,x):return x
+ def decode(self,x,**kw):return ''.join(x)
+
+class Translator:
+ def __init__(self):self.calls=[]
+ def translate_batch(self,tokens,**kw):
+  self.calls.append(tokens)
+  return [SimpleNamespace(hypotheses=[[kw['target_prefix'][i][0]]+list(''.join(t).upper())]) for i,t in enumerate(tokens)]
+
+class Tests(unittest.TestCase):
+ def test_batches_cache_order_and_long_segments(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
+   texts=['longer example','a','a','  ',' longer example ','word '*200]+['x'+str(i) for i in range(90)]
+   events=[]
+   self.assertEqual(e.translate_many(texts,*e.codes,2,lambda a,b:events.append((a,b))),[x.upper() for x in texts])
+   self.assertEqual(events[-1],(len(texts),len(texts)))
+   self.assertEqual(sum(t==['a'] for batch in e.tr.calls for t in batch),1)
+   calls=len(e.tr.calls)
+   self.assertEqual(e.translate_many(texts,*e.codes,2),[x.upper() for x in texts])
+   self.assertEqual(len(e.tr.calls),calls)
+
+ def test_specialized_routing_and_cache_isolation(self):
+  from core import engine_choice,benchmark
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Rapide',True),'opus')
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Approfondi',True),'nllb')
+  self.assertEqual(engine_choice('fra_Latn','deu_Latn','Rapide',True),'nllb')
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Rapide',False),'nllb')
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Rapide',True,'NLLB'),'nllb')
+  class OpusTranslator:
+   def translate_batch(self,tokens,**kw):
+    assert 'target_prefix' not in kw
+    return [SimpleNamespace(hypotheses=[list(''.join(t).lower())]) for t in tokens]
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
+   self.assertEqual(e.translate_many(['HALLO'],*e.codes),['HALLO'])
+   e.kind='opus';e.tr=OpusTranslator()
+   self.assertEqual(e.translate_many(['HALLO'],*e.codes),['hallo'])
+   with self.assertRaises(ValueError):e.translate_many(['bonjour'],*reversed(e.codes))
+   original=e.cache
+   elapsed,speed,out=benchmark(e,*e.codes,['HALLO','WELT'])
+   self.assertEqual(out,['hallo','welt']);self.assertGreater(speed,0);self.assertEqual(e.cache,original)

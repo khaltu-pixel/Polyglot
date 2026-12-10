@@ -1,41 +1,46 @@
-import io, re, zipfile, sqlite3, hashlib, json, os
+import subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os
 from pathlib import Path
 from lxml import etree
 import fitz
 NAMES=dict(zip('deu fra eng lin kon swh spa ita por nld arb jpn zho rus pol ukr ron ell swe dan fin ces hun tur kor vie hin heb zul yor'.split(),'Allemand Français Anglais Lingala Kikongo Swahili Espagnol Italien Portugais Néerlandais Arabe Japonais Chinois Russe Polonais Ukrainien Roumain Grec Suédois Danois Finnois Tchèque Hongrois Turc Coréen Vietnamien Hindi Hébreu Zoulou Yoruba'.split()))
 def label(code): return NAMES.get(code[:3],code)+' · '+code
+OPUS_PAIR=('deu_Latn','fra_Latn')
+OPUS_REPO='michaelfeil/ct2fast-opus-mt-de-fr'
+def physical_cores():
+ if platform.system()=='Darwin':
+  try:return max(1,int(subprocess.check_output(['sysctl','-n','hw.physicalcpu'],text=True,timeout=2)))
+  except (OSError,ValueError,subprocess.SubprocessError):pass
+ return max(1,(os.cpu_count() or 2)//2)
+def engine_choice(src,dst,quality,installed,selection='Automatique'):
+ if selection=='NLLB':return 'nllb'
+ if installed and (src,dst)==OPUS_PAIR and (selection=='OPUS-MT' or quality in ('Automatique','Rapide')):return 'opus'
+ return 'nllb'
+def languages(model):
+ from transformers import AutoTokenizer
+ tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
+ return sorted(x for x in tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
 class Engine:
- def __init__(self,model,cache):
+ def __init__(self,model,cache,kind="nllb",threads=None):
   import ctranslate2
   from transformers import AutoTokenizer
-  self.tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
-  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=min(8,os.cpu_count() or 1))
-  self.codes=sorted(x for x in self.tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
+  self.kind=kind
+  if kind=='opus':
+   from transformers import MarianTokenizer
+   self.tok=MarianTokenizer.from_pretrained(str(model),local_files_only=True)
+   self.codes=list(OPUS_PAIR)
+  else:
+   self.tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
+   self.codes=sorted(x for x in self.tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
+  self.threads=threads or min(8,physical_cores())
+  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.threads)
   self.cache=cache
+  self.lock=threading.RLock()
  def translate(self,text,src,dst,beam=4):
-  if src==dst or not text.strip():return text
-  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
-  self.tok.src_lang=src
-  def one(s):
-   if not s.strip():return s
-   ids=self.tok.encode(s)
-   if len(ids)>400:
-    mid=len(s)//2; cut=max(s.rfind(' ',0,mid),s.rfind('\n',0,mid));cut=cut if cut>0 else mid
-    if cut<=0:raise ValueError('Segment impossible à découper')
-    return one(s[:cut]) + (' ' if not s[cut:cut+1].isspace() else '') + one(s[cut:])
-   key=hashlib.sha256(json.dumps(['v2',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
-   hit=db.execute('select v from translations where k=?',(key,)).fetchone()
-   if hit:return hit[0]
-   tokens=self.tok.convert_ids_to_tokens(ids)
-   result=self.tr.translate_batch([tokens],target_prefix=[[dst]],beam_size=beam,max_decoding_length=768)[0].hypotheses[0]
-   if result and result[0]==dst:result=result[1:]
-   out=self.tok.decode(self.tok.convert_tokens_to_ids(result),skip_special_tokens=True).strip()
-   if not out:raise ValueError('Traduction vide')
-   out=re.match(r'^\s*',s).group()+out+re.search(r'\s*$',s).group()
-   db.execute('insert or replace into translations values (?,?)',(key,out));db.commit();return out
-  with sqlite3.connect(self.cache) as db:
-   db.execute('create table if not exists translations(k text primary key,v text)')
-   return one(text)
+  return self.translate_many([text],src,dst,beam)[0]
+ def translate_many(self,texts,src,dst,beam=1,progress=lambda a,b:None):
+  # Tokenizer source language is mutable; serialize jobs sharing the engine.
+  with self.lock:
+   return _translate_many(self,texts,src,dst,beam,progress)
 def epub(data,fn,dst):
  out=io.BytesIO(); parser=etree.XMLParser(resolve_entities=False,no_network=True)
  with zipfile.ZipFile(io.BytesIO(data)) as src,zipfile.ZipFile(out,'w') as dest:
@@ -72,31 +77,83 @@ def process(data,ext,fn,dst,ocr=False):
  if ext=='.txt':return '\n'.join(fn(t) if t.strip() else t for t in data.decode('utf-8-sig').split('\n')).encode(),'.txt'
  raise ValueError('Format non pris en charge')
 
-def _translate_many(self,texts,src,dst,beam=1,progress=lambda a,b:None):
+def _translate_many(self,texts,src,dst,beam,progress):
  if src==dst:
-  progress(len(texts),len(texts));return texts
+  progress(len(texts),len(texts));return list(texts)
  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
- self.tok.src_lang=src
- outputs=[]
- with sqlite3.connect(self.cache) as db:
+ kind=getattr(self,"kind","nllb")
+ if kind=="opus" and (src,dst)!=OPUS_PAIR:raise ValueError("OPUS-MT : allemand → français uniquement")
+ if kind=="nllb":self.tok.src_lang=src
+ outputs=[None]*len(texts); done=0
+ def key(s):
+  return hashlib.sha256(json.dumps(['v2' if kind=='nllb' else 'opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
+ def split(s):
+  ids=self.tok.encode(s)
+  if len(ids)<=400:return [(s,ids)]
+  mid=len(s)//2
+  cut=max(s.rfind(' ',0,mid),s.rfind('\n',0,mid))
+  cut=cut if cut>0 else mid
+  if cut<=0:raise ValueError('Segment impossible à découper')
+  return split(s[:cut])+split(s[cut:])
+ with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
-  for start in range(0,len(texts),32):
-   chunk=texts[start:start+32]; vals=[None]*len(chunk); pending=[]; tokens=[]
+  for start in range(0,len(texts),256):
+   chunk=texts[start:start+256]; pending={}; parts={}; values={}
    for i,s in enumerate(chunk):
-    if not s.strip():vals[i]=s;continue
-    ids=self.tok.encode(s)
-    if len(ids)>400:vals[i]=self.translate(s,src,dst,beam);continue
-    key=hashlib.sha256(json.dumps(['v2',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
-    hit=db.execute('select v from translations where k=?',(key,)).fetchone()
-    if hit:vals[i]=hit[0];continue
-    pending.append((i,s,key));tokens.append(self.tok.convert_ids_to_tokens(ids))
-   if tokens:
-    results=self.tr.translate_batch(tokens,target_prefix=[[dst]]*len(tokens),beam_size=beam,max_decoding_length=768,max_batch_size=2048,batch_type='tokens')
-    for (i,s,key),r in zip(pending,results):
-     h=r.hypotheses[0];h=h[1:] if h and h[0]==dst else h
+    if not s.strip():outputs[start+i]=s;done+=1;continue
+    k=key(s);hit=db.execute('select v from translations where k=?',(k,)).fetchone()
+    if hit:outputs[start+i]=hit[0];done+=1;continue
+    if k not in parts:
+     items=[]
+     for piece,ids in split(s):
+      pk=key(piece);items.append(pk)
+      if pk in values or pk in pending:continue
+      hit=db.execute('select v from translations where k=?',(pk,)).fetchone()
+      if hit:values[pk]=hit[0]
+      else:pending[pk]=(piece,self.tok.convert_ids_to_tokens(ids))
+     parts[k]=items
+   # Similar lengths reduce padding and decoding waste. Preserve original order on reconstruction.
+   ordered=sorted(pending,key=lambda k:len(pending[k][1]))
+   while ordered:
+    batch=[];size=0
+    while ordered and len(batch)<64:
+     k=ordered[0];n=len(pending[k][1])
+     if batch and size+n>2048:break
+     batch.append(ordered.pop(0));size+=n
+    tokens=[pending[k][1] for k in batch]
+    opts={'target_prefix':[[dst]]*len(tokens)} if kind=='nllb' else {}
+    results=self.tr.translate_batch(tokens,beam_size=beam,max_decoding_length=768,max_batch_size=2048,batch_type='tokens',**opts)
+    if len(results)!=len(batch):raise ValueError('Lot incomplet')
+    for k,r in zip(batch,results):
+     piece=pending[k][0];h=r.hypotheses[0];h=h[1:] if kind=="nllb" and h and h[0]==dst else h
      out=self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
      if not out:raise ValueError('Traduction vide')
-     vals[i]=re.match(r'^\s*',s).group()+out+re.search(r'\s*$',s).group();db.execute('insert or replace into translations values (?,?)',(key,vals[i]))
-   db.commit();outputs.extend(vals);progress(len(outputs),len(texts))
+     values[k]=re.match(r'^\s*',piece).group()+out+re.search(r'\s*$',piece).group()
+    db.executemany('insert or replace into translations values (?,?)',[(k,values[k]) for k in batch]);db.commit()
+    for i,s in enumerate(chunk):
+     if outputs[start+i] is not None:continue
+     k=key(s);items=parts[k]
+     if all(p in values for p in items):
+      out=''.join(values[p] for p in items);outputs[start+i]=out;done+=1
+      db.execute('insert or replace into translations values (?,?)',(k,out))
+    db.commit();progress(done,len(texts))
+   for i,s in enumerate(chunk):
+    if outputs[start+i] is None:
+     k=key(s);outputs[start+i]=''.join(values[p] for p in parts[k]);done+=1
+     db.execute('insert or replace into translations values (?,?)',(k,outputs[start+i]))
+   db.commit();progress(done,len(texts))
  return outputs
-Engine.translate_many=_translate_many
+
+def benchmark(engine,src,dst,texts,beam=1):
+ # Separate temporary cache makes every measured sample a fresh inference.
+ with engine.lock,tempfile.TemporaryDirectory() as d:
+  previous=engine.cache
+  try:
+   engine.cache=Path(d)/'benchmark.sqlite3'
+   engine.translate_many(['Guten Tag.' if src=='deu_Latn' else texts[0]],src,dst,beam)
+   engine.cache=Path(d)/'measurement.sqlite3'
+   start=time.perf_counter()
+   outputs=engine.translate_many(texts,src,dst,beam)
+   elapsed=max(time.perf_counter()-start,0.000001)
+   return elapsed,len(texts)/elapsed,outputs
+  finally:engine.cache=previous
