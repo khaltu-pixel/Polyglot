@@ -13,5 +13,5 @@ class Tests(unittest.TestCase):
  def test_progress(self):
   class E:
    def translate_many(self,t,s,d,b,p,**kw):p(len(t),len(t));return [x.upper() for x in t]
-  events=[];self.assertEqual(translate_document(b'a\nb','txt',E(),'de','fr',1,lambda a,b:events.append((a,b)))[0],b'A\nB');self.assertEqual(events,[(1,1)])
+  events=[];self.assertEqual(translate_document(b'a\nb','txt',E(),'de','fr',1,lambda a,b:events.append((a,b)))[0],b'A\nB');self.assertEqual(events,[(0,1),(1,1)])
  def test_identity(self):self.assertEqual(convert(b'x','epub','epub'),b'x')

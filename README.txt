@@ -15,6 +15,17 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
 
+POLYGLOT 1.3.3 — PDF (scannés ou non) : texte reconstruit avant traduction, OCR plus rapide
+Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, glossaires/ sont conservés. Aucune nouvelle dépendance.
+- Le texte d'un PDF est reconstruit avant d'être traduit, pour toutes les langues : les en-têtes et pieds de page répétés et les numéros de page sont retirés (avant, ils étaient traduits au milieu des phrases) ; une phrase coupée par un changement de page est traduite entière (avant : deux morceaux traduits séparément) ; les lignes forment des paragraphes (plus de retours à la ligne au milieu des phrases) ; les intertitres restent à part ; les mots coupés en fin de ligne sont recollés (WLAN-Türklingel, emotional dependence).
+- Prudence : un titre de chapitre (Chapter 1, Chapter 2…) n'est jamais pris pour un en-tête, car son numéro ne suit pas la pagination ; une ligne qui se termine comme une phrase n'est jamais retirée. Mieux vaut un en-tête oublié qu'une ligne de texte perdue.
+- Mesuré sur 8 PDF de test (anglais, français, allemand, espagnol ; couche texte et scan) : en-têtes traduits 43–51 par document → 0 ; phrases arrivant entières au moteur 90,6–95,8 % → 99,2–99,8 % (couche texte) et 84,7–93,7 % → 90,3–98,1 % (scans : le reste est dû aux erreurs de lecture de l'OCR) ; aucun titre perdu. Qualité de traduction mesurée contre des traductions humaines : +0,1 à +0,26 chrF (peu de phrases sont concernées, mais ce sont celles qui étaient incompréhensibles).
+- Pages scannées lues en parallèle (2 à la fois) et Tesseract limité à un fil par page (avant : engorgement) : PDF scanné de 97 pages, 596 s → 188 s au total, dont lecture 553 s → 138 s (2 cœurs).
+- Le texte lu par OCR est gardé sur l'ordinateur (dossier ocr-cache/, jamais publié) : reprendre, annuler puis relancer, ou retraduire un PDF scanné ne relit plus les pages (livre scanné de 202 pages : 125 s → 5 s).
+- File de traduction : la lecture OCR a sa propre barre de progression ; l'estimation du temps restant ne compte plus la durée de l'OCR (avant, l'OCR lent faisait croire à une traduction lente et l'estimation était fausse).
+- Vitesse de traduction proprement dite : inchangée (mesurée, à ± 5 %).
+- Non testé sur Mac dans cette version : la lecture Apple Vision de deux pages à la fois (testée ici avec Tesseract).
+
 POLYGLOT 1.3.2 — mise à jour possible même si raw.githubusercontent.com est bloqué
 - Si le réseau bloque raw.githubusercontent.com (« No route to host »), la mise à jour passe par api.github.com. Chaque fichier reste vérifié par son empreinte SHA-256.
 - Mise à jour depuis le Terminal, si le bouton échoue : dans le dossier de POLYGLOT, .venv/bin/python updater.py

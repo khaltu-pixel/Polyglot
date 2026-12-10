@@ -209,14 +209,14 @@ def benchmark_sample(data,ext,limit=48):
  if len(unique)<=limit:return unique
  return [unique[round(i*(len(unique)-1)/(limit-1))] for i in range(limit)]
 
-def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None,bilingual=False):
+def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None,bilingual=False,ocr_progress=None):
  """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
  report=report if report is not None else new_report()
  ext=ext.lower().lstrip('.')
  engine.pdf_notices=[]
  if ext=='pdf':
   # OCR once: the extracted text (with markers for unreadable pages) is then handled as TXT.
-  text,notices=pdf_document(data,ocr,src)
+  text,notices=pdf_document(data,ocr,src,ocr_progress)
   engine.pdf_notices=report['pdf']=notices
   data,ext=text.encode(),'txt'
  segments=[];seen=set()
@@ -224,6 +224,7 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
   if t not in seen:seen.add(t);segments.append(t)
   return t
  transform(data,ext,collect,dst,ocr)
+ progress(0,len(segments))                 # translation starts now (after OCR): the time estimate counts from here
  outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
  table=dict(zip(segments,outs))
  conf=report.get('confiance',{})
@@ -355,14 +356,20 @@ class Queue:
  def _run(self,job):
   o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[];engine=None
   src_file=self.dir/(jid+Path(job['name']).suffix.lower())
+  mark={}
   def progress(done,total):
-   with self.lock:job['done']=done;job['total']=total;job['elapsed']=base+time.monotonic()-start
+   with self.lock:
+    job['done']=done;job['total']=total;job['elapsed']=base+time.monotonic()-start
+    if not mark:mark.update(done=done,elapsed=job['elapsed'])
+    job['eta_from']=[mark['done'],mark['elapsed']]   # estimate from the translation phase only (not OCR, not calibration)
+  def ocr_progress(read,total):
+   with self.lock:job['ocr']=[read,total];job['elapsed']=base+time.monotonic()-start
   def stop():return jid in self.live
   try:
    data=src_file.read_bytes();suffix=Path(job['name']).suffix
    engine=self.engine_factory(o,lambda:benchmark_sample(data,suffix,24))
    engine.glossary=o.get('glossary') or []
-   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False))
+   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False),ocr_progress)
    finally:engine.glossary=[];engine.fallback=None        # releases the NLLB fallback (~1.7 GB) after the job
    if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1

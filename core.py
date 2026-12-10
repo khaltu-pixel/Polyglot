@@ -1015,9 +1015,12 @@ def vision_ocr(bitmap,src_lang):
   if not isinstance(lines,list) or not all(isinstance(line,str) for line in lines):raise ValueError('Résultat OCR invalide')
   return '\n'.join(lines).strip()
 
-def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
- """Return page text and explicit notices, without discarding scanned pages silently."""
- pages=[]; notices=[]
+def pdf_pages(data,ocr=False,src_lang='eng_Latn',progress=None):
+ """Return page text and explicit notices, without discarding scanned pages silently.
+ Scanned pages are read by OCR in parallel (one page per physical core; measured with Tesseract on
+ 2 cores: see BENCHMARKS.md). progress(read, to_read) is called after each OCR page."""
+ from concurrent.futures import ThreadPoolExecutor
+ texts={}; notices={}; todo=[]
  native=ocr and vision_available()
  exe=ocr_executable() if ocr else None
  lang=src_lang.split('_')[0]
@@ -1028,37 +1031,64 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
    result=subprocess.run([exe,'--list-langs'],capture_output=True,text=True,timeout=15,check=True)
    installed=set(result.stdout.splitlines())
   except (OSError,subprocess.SubprocessError):exe=None
+ engine_tag='vision' if native else 'tesseract'
+ doc_key=hashlib.sha256(data).hexdigest()[:40] if ocr and OCR_CACHE else ''
+ def cached(i):
+  return Path(OCR_CACHE)/f'{doc_key}-p{i}-{engine_tag}-{lang}.txt' if doc_key else None
  with fitz.open(stream=data,filetype='pdf') as doc:
   if doc.needs_pass:raise ValueError('PDF protégé')
+  count=len(doc)
   for i,p in enumerate(doc,1):
    t=p.get_text(sort=True).strip()
-   if t:
-    pages.append((i,t));continue
+   if t:texts[i]=t;continue
    # A truly blank page needs no OCR. Images and vector outlines may contain text.
    pix=p.get_pixmap(matrix=fitz.Matrix(.5,.5),colorspace=fitz.csGRAY,alpha=False)
-   blank=all(v>=250 for v in pix.samples)
-   if blank:
-    notices.append({'page':i,'reason':'Page blanche','status':'blank'});pages.append((i,''));continue
-   reason='Page sans texte extractible : OCR nécessaire'
-   if ocr:
-    bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
-    if native:
-     try:
-      t=vision_ocr(bitmap,src_lang)
-      if t:pages.append((i,t));continue
-      reason='Apple Vision : aucun texte détecté'
-     except (OSError,ValueError,subprocess.SubprocessError) as ex:
-      detail=getattr(ex,'stderr',None)
-      reason='Apple Vision : '+(detail.decode('utf-8',errors='replace').strip()[:250] if isinstance(detail,bytes) else str(ex))
-    if exe and lang in installed:
-     try:
-      result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
-      t=result.stdout.decode('utf-8',errors='replace').strip()
-      if t:pages.append((i,t));continue
-      reason='OCR sans texte détecté (image ou scan illisible)'
-     except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
-    elif not native:reason=f'Langue OCR manquante : {lang}' if exe else 'Aucun moteur OCR détecté'
-   notices.append({'page':i,'reason':reason,'status':'unread'});pages.append((i,''))
+   if all(v>=250 for v in pix.samples):
+    notices[i]={'page':i,'reason':'Page blanche','status':'blank'};texts[i]='';continue
+   if ocr and (native or (exe and lang in installed)):
+    c=cached(i)
+    if c and c.is_file():texts[i]=c.read_text(encoding='utf-8');continue      # already read (resume, retranslation)
+    todo.append((i,p.get_pixmap(dpi=200,alpha=False).tobytes('png')))
+   else:
+    reason='Page sans texte extractible : OCR nécessaire'
+    if ocr:reason=f'Langue OCR manquante : {lang}' if exe else 'Aucun moteur OCR détecté'
+    notices[i]={'page':i,'reason':reason,'status':'unread'};texts[i]=''
+ def read(item):
+  i,bitmap=item;c=cached(i)
+  i,t,reason=read_page(i,bitmap)
+  if c and t:
+   try:
+    c.parent.mkdir(parents=True,exist_ok=True);tmp=c.with_suffix('.tmp');tmp.write_text(t,encoding='utf-8');os.replace(tmp,c)
+   except OSError:pass
+  return i,t,reason
+ def read_page(i,bitmap):
+  reason='Page sans texte extractible : OCR nécessaire'
+  if native:
+   try:
+    t=vision_ocr(bitmap,src_lang)
+    if t:return i,t,None
+    reason='Apple Vision : aucun texte détecté'
+   except (OSError,ValueError,subprocess.SubprocessError) as ex:
+    detail=getattr(ex,'stderr',None)
+    reason='Apple Vision : '+(detail.decode('utf-8',errors='replace').strip()[:250] if isinstance(detail,bytes) else str(ex))
+  if exe and lang in installed:
+   try:
+    # one thread per Tesseract process: pages already run in parallel (otherwise 4 processes x 4 threads thrash)
+    result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=300,check=True,env={**os.environ,'OMP_THREAD_LIMIT':'1'})
+    t=result.stdout.decode('utf-8',errors='replace').strip()
+    if t:return i,t,None
+    reason='OCR sans texte détecté (image ou scan illisible)'
+   except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
+  return i,'',reason
+ if todo:
+  if progress:progress(0,len(todo))
+  with ThreadPoolExecutor(max_workers=max(1,min(OCR_WORKERS,physical_cores()))) as pool:
+   for n,(i,t,reason) in enumerate(pool.map(read,todo),1):
+    texts[i]=t
+    if reason:notices[i]={'page':i,'reason':reason,'status':'unread'}
+    if progress:progress(n,len(todo))
+ pages=[(i,texts.get(i,'')) for i in range(1,count+1)]
+ notices=[notices[i] for i in sorted(notices)]
  if not any(t for _,t in pages):
   if any(n['status']=='unread' for n in notices):
    raise ValueError('Aucun texte extractible dans ce PDF. '+next(n['reason'] for n in notices if n['status']=='unread')+'. Vérifiez que l’OCR est activé et que le moteur prend en charge la langue source.')
@@ -1080,12 +1110,110 @@ def dehyphenate(text):
  (Nord-\nSüd, Goethe-\nHaus) or by "und"/"oder"/"and" (Ein- und Ausgang) is a real hyphen and is kept."""
  return re.sub(r'(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_A-ZÀ-ÖØ-Þ])(?!(?:und|oder|and|or|et|ou|y|e)\b)','',text)
 
-def pdf_document(data,ocr=False,src_lang='eng_Latn'):
+_END=re.compile(r'[.!?…:;»"”’)\]]$')
+def _norm_header(line):return re.sub(r'[\W\d_]','',line.lower())     # letters of any script
+_ROMAN=re.compile(r'(?=[ivxlcdm])m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})',re.I)
+def _page_number(line):
+ """'17', '- 17 -', '[17]', 'xiv' -> (kind, value); None for any other line."""
+ m=re.fullmatch(r'[\[(—–-]?\s*(\d{1,4}|[ivxlcdm]{1,7})\s*[\])—–-]?',line.strip(),re.I)
+ if not m:return None
+ x=m[1]
+ if x.isdigit():return ('arabic',int(x))
+ if not _ROMAN.fullmatch(x):return None
+ val={'i':1,'v':5,'x':10,'l':50,'c':100,'d':500,'m':1000};n=0;x=x.lower()
+ for k,c in enumerate(x):n+=-val[c] if k+1<len(x) and val[x[k+1]]>val[c] else val[c]
+ return ('roman',n)
+
+def pdf_reflow(pages,unread=()):
+ """Rebuild running text from PDF pages (text layer or OCR) before translation:
+ - running headers / footers and page numbers are removed (a top or bottom line found, with OCR
+   variations, on at least 3 pages, or a lone number);
+ - a sentence cut by a page break is joined again (translated whole, not as two fragments);
+ - lines are joined into paragraphs (line-end hyphenation removed); short unpunctuated lines
+   followed by a capital (titles) stay on their own.
+ Returns paragraphs separated by blank lines. Unreadable pages keep their [PAGE n — …] marker."""
+ import difflib
+ cleaned=[]
+ cand=[];lone=[]
+ for i,t in pages:
+  raw=[l.strip() for l in t.split('\n')]
+  lines=[];gap=set()
+  for l in raw:
+   if l:lines.append(l)
+   elif lines:gap.add(len(lines))                 # a blank line (OCR block boundary) before this line
+  cleaned.append((i,lines,gap))
+  for l in dict.fromkeys(lines[:2]+lines[-2:]):
+   n=_norm_header(l)
+   if 4<=len(n)<=60 and len(l)<=80 and not re.search(r'[.!?…;:,]$',l):     # a sentence end is text, never furniture
+    cand.append((i,n,{int(x)-i for x in re.findall(r'\d{1,4}',l)}))
+  for l in dict.fromkeys(lines[:2]+lines[-2:]):
+   v=_page_number(l)
+   if v:lone.append((v[0],v[1]-i))
+ # Lone numbers are page numbers when they follow the page order (same offset on several pages);
+ # a chapter number ("1" above a title) does not, and is kept.
+ lone_ok={k for k,c in Counter(lone).items() if c>=2}
+ groups={}
+ keys=list(dict.fromkeys(n for _,n,_ in cand))
+ for k in keys:
+  similar={o for o in keys if o==k or (abs(len(o)-len(k))<=6 and difflib.SequenceMatcher(None,k,o).ratio()>=0.8)}
+  occ=[(i,off) for i,n,off in cand if n in similar]
+  # A number in a running header follows the page numbering (number - page = constant offset);
+  # a number that does not (Chapter 1, Chapter 2…) makes the lines different titles, kept.
+  offs=Counter(o for _,off in occ for o in off)
+  mode=offs.most_common(1)[0][0] if offs else None
+  good={i for i,off in occ if not off or mode in off}
+  if len(good)>=3 and len(good)>=len({i for i,_ in occ})*2/3:groups[k]=mode
+ # The book's page numbering (printed number - page index), when seen on 5+ pages: a short top or bottom
+ # line that starts or ends with exactly that number is a header of its own ("CONCLUSION 195").
+ seen=Counter({o:len({i for i,_,off in cand if o in off}) for o in {o for _,_,off in cand for o in off}})+Counter(o for kind,o in lone if kind=='arabic')
+ paging=seen.most_common(1)[0][0] if seen and seen.most_common(1)[0][1]>=5 else None
+ def is_furniture(l,i):
+  v=_page_number(l)
+  if v:return (v[0],v[1]-i) in lone_ok                                  # page number
+  if _norm_header(l) in groups:return True         # the whole group follows the pages: misread numbers (11S) included
+  m=re.fullmatch(r'(\d{1,4})\s+\D{4,60}?|\D{4,60}?\s+(\d{1,4})',l)
+  return bool(paging is not None and m and not re.search(r'[.!?…;:,]$',l) and int(m[1] or m[2])-i==paging)
+ lines=[];breaks=set();blocks=set()
+ for i,ls,gap in cleaned:
+  if i in unread:
+   breaks.add(len(lines));lines.append(f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]');breaks.add(len(lines));continue
+  head=0
+  while head<min(2,len(ls)) and is_furniture(ls[head],i):head+=1
+  tail=len(ls)
+  while tail>head and len(ls)-tail<2 and is_furniture(ls[tail-1],i):tail-=1
+  for j in range(head,tail):
+   if j in gap and j>head:blocks.add(len(lines))
+   lines.append(ls[j])
+ if not lines:return ''
+ width=sorted(len(l) for l in lines)[len(lines)*3//4] or 1          # typical full line
+ paras=[];cur=[]
+ def flush():
+  if cur:
+   t=dehyphenate('\n'.join(cur))
+   t=re.sub(r'(?<=[\w“”"’)])-\n(?!(?:und|oder|and|or|et|ou|y|e)\b)','-',t)   # real hyphen at a line end: WLAN-Türklingel
+   paras.append(re.sub(r'[ \t]*\n[ \t]*|[ \t]{2,}',' ',t));cur.clear()      # justified text: one space
+ for k,l in enumerate(lines):
+  if k in breaks:flush()
+  elif k in blocks and cur and (_END.search(cur[-1]) or not re.sub(r'^[^\w“"‘(]+','',l)[:1].islower()):flush()   # OCR block boundary
+  if l.startswith('[PAGE ') and l.endswith(']'):flush();paras.append(l);continue
+  nxt=lines[k+1] if k+1<len(lines) else ''
+  short=len(l)<0.8*width
+  title=len(l)<0.6*width and not _END.search(l) and not l.endswith((',','-')) and (nxt[:1].isupper() or nxt[:1].isdigit())
+  if title and cur and _END.search(cur[-1]):flush()                  # title after a full last line
+  cur.append(l)
+  if k+1 in breaks or not nxt:flush();continue
+  if _END.search(l) and short:flush()                                 # last line of a paragraph
+  elif title:flush()
+ flush()
+ return '\n\n'.join(p for p in paras if p.strip())
+
+OCR_WORKERS=2
+OCR_CACHE=None   # folder for OCR text per page image (set by the app): a resumed or retranslated scan is not read again
+def pdf_document(data,ocr=False,src_lang='eng_Latn',progress=None):
  """PDF -> plain text, one block per page; pages that could not be read are marked, never dropped."""
- pages,notices=pdf_pages(data,ocr,src_lang)
+ pages,notices=pdf_pages(data,ocr,src_lang,progress)
  unread={n['page'] for n in notices if n['status']=='unread'}
- text='\n\n'.join(dehyphenate(t) if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages)
- return text,notices
+ return pdf_reflow(pages,unread),notices
 
 def process(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False):
  if ext=='.epub':return epub(data,fn,dst,stats,src,bilingual),'.epub'

@@ -1,4 +1,4 @@
-# POLYGLOT 1.3.1 — mesures réelles
+# POLYGLOT 1.3.3 — mesures réelles
 
 Toutes les mesures ci-dessous ont été faites avec les **vrais modèles** (CTranslate2 4.9.2, INT8),
 pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **limité à 2 cœurs**
@@ -6,7 +6,57 @@ pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **l
 (i5 2 cœurs, AVX2). **Ce n'est pas le Mac de l'utilisateur** : les durées absolues y seront
 différentes (probablement plus longues). Les rapports entre moteurs sont plus fiables que les durées.
 
-## 0. Nouveautés 1.3.1 — moteurs accélérés (mêmes conditions, vrais modèles)
+## 0. Nouveautés 1.3.3 — PDF : texte reconstruit avant traduction, OCR (mêmes conditions)
+
+**Banc d'essai PDF (reproductible).** 600 phrases FLORES-200 devtest par langue, regroupées en
+141 paragraphes de 2 à 6 phrases avec un titre « Chapitre n » tous les 9 paragraphes, mises en page
+comme un livre (A5, texte justifié, en-tête courant, numéro de page) par Calibre : 43 à 51 pages.
+Chaque PDF existe en deux versions : couche texte, et scan (pages rendues en image 200 dpi, lues
+par Tesseract 5). On compare ce qui est réellement envoyé au moteur (unités de traduction après
+découpage en phrases), avec 1.3.2 et avec 1.3.3, sur le même texte extrait.
+
+| PDF | phrases entières 1.3.2 → 1.3.3 | en-têtes traduits | fragments sans fin de phrase | titres perdus |
+|---|---|---|---|---|
+| anglais, texte | 590/616 (95,8 %) → 611/616 (99,2 %) | 43 → 0 | 12 → 0 | 0 |
+| anglais, scan | 572/616 (92,9 %) → 591/616 (95,9 %) | 43 → 0 | 12 → 1 | 0 |
+| français, texte | 573/616 (93,0 %) → 611/616 (99,2 %) | 49 → 0 | 24 → 1 | 0 |
+| français, scan | 522/616 (84,7 %) → 556/616 (90,3 %) | 49 → 0 | 23 → 0 | 0 |
+| allemand, texte | 558/616 (90,6 %) → 615/616 (99,8 %) | 51 → 0 | 35 → 7 | 0 |
+| allemand, scan | 538/616 (87,3 %) → 593/616 (96,3 %) | 51 → 0 | 35 → 7 | 0 |
+| espagnol, texte | 589/616 (95,6 %) → 615/616 (99,8 %) | 49 → 0 | 19 → 1 | 0 |
+| espagnol, scan | 577/616 (93,7 %) → 604/616 (98,1 %) | 49 → 0 | 19 → 0 | 0 |
+
+Pour les scans, les phrases restantes ne sont pas coupées : elles diffèrent de l'original à cause
+de l'OCR (apostrophes, caractères mal lus). Les 7 « fragments » allemands restants n'en sont pas :
+ce sont des phrases complètes qui finissent par le guillemet allemand « “ », que la mesure ne
+comptait pas comme fin de phrase (vérifié une par une).
+
+**Qualité de traduction** (chrF document entier contre la traduction humaine FLORES en français,
+moteurs OPUS-MT, beam 1) :
+
+| PDF → français | 1.3.2 | 1.3.3 |
+|---|---|---|
+| anglais (tc-big), texte / scan | 84,47 / 84,43 | 84,71 / 84,69 |
+| allemand, texte / scan | 79,89 / 79,88 | 79,99 / 79,99 |
+| espagnol, texte / scan | 79,36 / 79,34 | 79,62 / 79,59 |
+
+Gain modeste en moyenne (+0,1 à +0,26) : seules 4 à 9 % des phrases étaient touchées, mais ce sont
+celles qui sortaient incompréhensibles (« se convaincra qu'il DANS LES SIGNES EAUX 17 n'a aucun
+désir »).
+
+**Livre réel scanné** (202 pages, anglais, 12 pages avec couche texte) : après reconstruction,
+aucun en-tête courant ni numéro de page dans le texte, aucune phrase coupée en fin de paragraphe
+(contrôle : paragraphe sans ponctuation finale suivi d'une minuscule = 0), 2 pages illisibles
+signalées. Traduction tc-big anglais → français, 2 cœurs : 194–197 s (nouveau découpage) contre
+181–209 s (ancien), soit une vitesse **inchangée** (écart dans la variation entre deux essais).
+
+**OCR.** PDF scanné de 97 pages, Tesseract, 2 cœurs : 1.2.0 596 s au total dont lecture 553 s ;
+1.3.3 188 s dont lecture 138 s (2 pages à la fois, un fil Tesseract par page ; sans cette limite,
+4 processus × 4 fils saturaient la machine). Livre de 202 pages : lecture en 122 s.
+Cache OCR (livre de 202 pages, 2 cœurs) : 1re lecture 125,0 s ; reprise ou retraduction 5,2 s, texte
+identique page par page (clé : empreinte du PDF + numéro de page + moteur OCR + langue).
+
+## 0 bis. Nouveautés 1.3.1 — moteurs accélérés (mêmes conditions, vrais modèles)
 
 **Livre complet (Steiner, de→fr, cache vide)** :
 
@@ -48,7 +98,7 @@ nombres ronds en lettres) → 3 reprises.
 | MBR OPUS 4 + NLLB 4 | 61,12 (NLLB b4 : 60,48) | 57,06 (OPUS b4 : 56,10) | 71,95 (tc-big b4 : 72,05) | 2 modèles, ≈ NLLB b4 |
 | CT2_USE_EXPERIMENTAL_PACKED_GEMM | OPUS −5 %, NLLB +4 % de temps | | | |
 
-## 0 bis. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
+## 0 ter. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
 
 FLORES-200 devtest, **200 phrases**, pipeline POLYGLOT 1.3 complet, beam 1 sauf mention, 2 cœurs AVX2.
 
@@ -99,7 +149,7 @@ Typographie « possible , » corrigée : 23 occurrences dans ce livre, aussi dan
 fr→lin 40,7 / 47,3 · lin→fr 31,0 / 45,8 · fr→kon 33,7 / 43,0 · kon→fr 24,0 / 40,7 ·
 fr→swc 41,3 / 52,6 (NLLB vers swh) · swc→fr 37,0 / 55,3.
 
-## 0 ter. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
+## 0 quater. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
 
 La 1.2.0 réunit la 1.1.1 publiée sur `main` (OCR Apple Vision, calibrage CPU, secours NLLB, éléments
 protégés) et le pipeline phrase par phrase, et ajoute les glossaires universels.

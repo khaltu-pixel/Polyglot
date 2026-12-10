@@ -5,6 +5,7 @@ import streamlit as st
 from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,automatic_profile,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue
 ROOT=Path(__file__).resolve().parent
+import core;core.OCR_CACHE=ROOT/'ocr-cache'     # OCR text of scanned pages: local only, never published
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text().replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
 st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>12 / NIGHT SKY</small></div>',unsafe_allow_html=True)
@@ -229,10 +230,15 @@ else:
    with st.container(border=True):
     head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
     st.markdown(head)
+    if j['status']=='en cours' and not total and j.get('ocr'):
+     r,n=j['ocr'];st.progress(min(1.0,r/max(n,1)),text=f'Lecture OCR des pages scannées : {r}/{n} · {el/60:.1f} min')
+     if r:st.caption(f'estimation restante pour la lecture : {el*(n-r)/r/60:.1f} min · la traduction commence ensuite')
     if total:
      st.progress(min(1.0,done/total),text=f'{done}/{total} segments · {100*done/total:.1f} %')
-     if j['status']=='en cours' and done:
-      st.caption(f'{el/60:.1f} min écoulées · estimation restante {el*(total-done)/done/60:.1f} min · {done/max(el,0.01):.1f} segments/s')
+     d0,e0=j.get('eta_from') or [0,0]
+     if j['status']=='en cours' and done>d0 and el>e0:
+      rate=(done-d0)/(el-e0)
+      st.caption(f'{el/60:.1f} min écoulées · estimation restante {(total-done)/rate/60:.1f} min · {rate:.1f} segments/s')
      elif j['status']=='terminé':st.caption(f'Durée : {el/60:.1f} min · {total/max(el,0.01):.1f} segments/s')
     if j['error']:st.error(j['error'])
     c=st.columns(4)
