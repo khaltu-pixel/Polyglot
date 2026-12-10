@@ -2,7 +2,7 @@ import os,base64,time,sys,subprocess,platform,json
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
-from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,ocr_executable
+from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,ocr_backend
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,translate_document,convert,calibre
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide')
@@ -28,8 +28,8 @@ with st.sidebar:
     subprocess.run([sys.executable,str(ROOT/'setup_model.py'),'--opus'],check=True)
    st.rerun()
   except Exception as ex:st.error(str(ex))
- st.write('OCR : '+('Tesseract détecté' if ocr_executable() else 'non détecté'))
- st.link_button('Aide installation OCR','https://tesseract-ocr.github.io/tessdoc/Installation.html')
+ st.write('OCR : '+(ocr_backend() or 'non détecté'))
+ if not ocr_backend():st.link_button('Aide installation OCR','https://tesseract-ocr.github.io/tessdoc/Installation.html')
  if st.button('Rechercher une mise à jour'):
   try:
    st.session_state['update']=check()
@@ -86,7 +86,7 @@ else:
   rows=st.session_state['benchmark'];st.dataframe(rows)
   winner=max(rows,key=lambda row:row['Segments/s'])
   st.caption(f"Plus rapide sur cet échantillon : {winner['Moteur']} · {winner['Threads']} threads. Vérifiez aussi la qualité.")
- ocr=st.checkbox('OCR PDF (Tesseract externe)',value=bool(ocr_executable()),help='Reconnaît les pages sans texte extractible. Les pages illisibles sont signalées dans le résultat.')
+ ocr=st.checkbox('OCR automatique des PDF scannés',value=bool(ocr_backend()),help='Reconnaît les pages sans texte extractible. Les pages illisibles sont signalées dans le résultat.')
  target=st.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
  st.caption('Les fichiers EPUB, DOCX, ODT et PPTX gardent leurs ressources et styles. PDF : extraction texte, pas de conservation de mise en page. Markdown complexe : lignes protégées non traduites.')
  if st.button('Traduire',disabled=f is None):

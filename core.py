@@ -66,9 +66,60 @@ def ocr_executable():
   if path and Path(path).is_file():return path
  return None
 
+# Apple Vision runs locally through macOS's built-in scripting bridge.
+VISION_SCRIPT = r"""
+ObjC.import('Foundation');
+ObjC.import('Vision');
+function run(argv) {
+    var request = $.VNRecognizeTextRequest.alloc.init;
+    request.recognitionLevel = 0;
+    request.usesLanguageCorrection = true;
+    var err = Ref();
+    var supported = ObjC.deepUnwrap(request.supportedRecognitionLanguagesAndReturnError(err));
+    if (!supported || !supported.length) throw Error('Vision: languages unavailable');
+    var wanted = argv[1];
+    var match = supported.filter(function(s) { return s === wanted; })[0];
+    if (!match) match = supported.filter(function(s) {
+        return s.split('-')[0] === wanted.split('-')[0] && wanted.indexOf('zh-') !== 0;
+    })[0];
+    if (!match) throw Error('Vision: unsupported OCR language ' + wanted);
+    request.recognitionLanguages = $([match]);
+    var url = $.NSURL.fileURLWithPath(argv[0]);
+    var handler = $.VNImageRequestHandler.alloc.initWithURLOptions(url, $.NSDictionary.dictionary);
+    if (!handler.performRequestsError($([request]), err)) throw Error('Vision: recognition failed');
+    var observations = request.results;
+    var lines = [];
+    for (var i = 0; i < observations.count; i++) {
+        var candidates = observations.objectAtIndex(i).topCandidates(1);
+        if (candidates.count) lines.push(ObjC.unwrap(candidates.objectAtIndex(0).string));
+    }
+    return JSON.stringify(lines);
+}
+"""
+VISION_LANGS=dict(zip('eng deu fra spa ita por nld rus ukr jpn kor ara arb heb tur swe dan fin nor nob pol ces ron ell hin vie tha ind msa'.split(),'en de fr es it pt nl ru uk ja ko ar ar he tr sv da fi no nb pl cs ro el hi vi th id ms'.split()))
+
+def vision_available():
+ return platform.system()=='Darwin' and Path('/usr/bin/osascript').is_file() and Path('/System/Library/Frameworks/Vision.framework').exists()
+
+def ocr_backend():
+ return 'Apple Vision (macOS, sans installation)' if vision_available() else 'Tesseract' if ocr_executable() else None
+
+def vision_ocr(bitmap,src_lang):
+ code=src_lang.split('_')[0]
+ lang=('zh-Hans' if src_lang.endswith('Hans') else 'zh-Hant') if code=='zho' else VISION_LANGS.get(code)
+ if not lang:raise ValueError('Langue non prise en charge par Apple Vision : '+code)
+ with tempfile.TemporaryDirectory() as d:
+  image=Path(d)/'page.png';image.write_bytes(bitmap)
+  script=Path(d)/'ocr.js';script.write_text(VISION_SCRIPT,encoding='utf-8')
+  result=subprocess.run(['/usr/bin/osascript','-l','JavaScript',str(script),str(image),lang],capture_output=True,timeout=120,check=True)
+  lines=json.loads(result.stdout.decode('utf-8'))
+  if not isinstance(lines,list) or not all(isinstance(line,str) for line in lines):raise ValueError('Résultat OCR invalide')
+  return '\n'.join(lines).strip()
+
 def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
  """Return page text and explicit notices, without discarding scanned pages silently."""
  pages=[]; notices=[]
+ native=ocr and vision_available()
  exe=ocr_executable() if ocr else None
  lang=src_lang.split('_')[0]
  lang={'zho':'chi_sim' if src_lang.endswith('Hans') else 'chi_tra','nld':'nld','ces':'ces','ron':'ron','ell':'ell','heb':'heb','swh':'swa'}.get(lang,lang)
@@ -91,20 +142,27 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
     notices.append({'page':i,'reason':'Page blanche','status':'blank'});pages.append((i,''));continue
    reason='Page sans texte extractible : OCR nécessaire'
    if ocr:
-    if not exe:reason='Tesseract non détecté'
-    elif lang not in installed:reason=f'Langue OCR manquante : {lang}'
-    else:
+    bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
+    if native:
      try:
-      bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
+      t=vision_ocr(bitmap,src_lang)
+      if t:pages.append((i,t));continue
+      reason='Apple Vision : aucun texte détecté'
+     except (OSError,ValueError,subprocess.SubprocessError) as ex:
+      detail=getattr(ex,'stderr',None)
+      reason='Apple Vision : '+(detail.decode('utf-8',errors='replace').strip()[:250] if isinstance(detail,bytes) else str(ex))
+    if exe and lang in installed:
+     try:
       result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
       t=result.stdout.decode('utf-8',errors='replace').strip()
       if t:pages.append((i,t));continue
       reason='OCR sans texte détecté (image ou scan illisible)'
      except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
+    elif not native:reason=f'Langue OCR manquante : {lang}' if exe else 'Aucun moteur OCR détecté'
    notices.append({'page':i,'reason':reason,'status':'unread'});pages.append((i,''))
  if not any(t for _,t in pages):
   if any(n['status']=='unread' for n in notices):
-   raise ValueError('Aucun texte extractible dans ce PDF. '+next(n['reason'] for n in notices if n['status']=='unread')+'. Activez l’OCR et vérifiez Tesseract et sa langue.')
+   raise ValueError('Aucun texte extractible dans ce PDF. '+next(n['reason'] for n in notices if n['status']=='unread')+'. Vérifiez que l’OCR est activé et que le moteur prend en charge la langue source.')
   raise ValueError('PDF entièrement blanc : aucun texte à traduire.')
  return pages,notices
 
