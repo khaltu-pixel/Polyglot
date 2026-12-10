@@ -35,6 +35,4 @@ test_passthrough (test_quality.Sentences.test_passthrough) ... ok
 test_plain_text_lines (test_quality.Sentences.test_plain_text_lines) ... ok
 test_integrity_and_paths (test_updater.Updater.test_integrity_and_paths) ... ok
 test_new_files_and_local_data_kept (test_updater.Updater.test_new_files_and_local_data_kept) ... ok
-The real 1.0.1 updater must accept the files listed in update-manifest.json. ... FAIL
-test_nllb (test_integration.Real.test_nllb) ... None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
-test_opus (test_integration.Real.test_opus) ... /home/user/polyglot/.venv/lib/python3.11/site-packages/transformers/models/marian/tokenization_marian.py:175: UserWarning: Recommended: pip install sacremoses.
+The real 1.0.1 updater must accept the files listed in update-manifest.json. ... ok
