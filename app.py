@@ -1,4 +1,4 @@
-import os,base64,time,sys,subprocess,platform
+import os,base64,time,sys,subprocess,platform,json
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
@@ -52,7 +52,7 @@ if mode=='Conversion':
  target=st.selectbox('Format de sortie',CONVERT_OUTPUT)
  st.caption('Conversion locale via Calibre. La pagination peut changer. '+('Calibre détecté.' if calibre() else 'Calibre à installer séparément.'))
  if st.button('Convertir',disabled=f is None):
-  st.session_state.pop('result',None)
+  st.session_state.pop('result',None);st.session_state.pop('translation_report',None)
   try:
    bar=st.progress(0,text='Conversion…')
    out=convert(f.getvalue(),Path(f.name).suffix,target,lambda n:bar.progress(n/100,text=f'Conversion : {n}%'))
@@ -90,19 +90,37 @@ else:
  target=st.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
  st.caption('Les fichiers EPUB, DOCX, ODT et PPTX gardent leurs ressources et styles. PDF : extraction texte, pas de conservation de mise en page. Markdown complexe : lignes protégées non traduites.')
  if st.button('Traduire',disabled=f is None):
-  st.session_state.pop('result',None);bar=st.progress(0,text='Analyse du document…');status=st.empty();start=time.monotonic()
+  st.session_state.pop('result',None);st.session_state.pop('translation_report',None);bar=st.progress(0,text='Analyse du document…');status=st.empty();start=time.monotonic()
   def progress(done,total):
    bar.progress(done/max(total,1),text=f'{done}/{total} segments · {100*done/max(total,1):.1f} %');elapsed=time.monotonic()-start
    if done:
     remaining=elapsed*(total-done)/done
     status.caption(f'{elapsed/60:.1f} min écoulées · estimation restante {remaining/60:.1f} min · {done/max(elapsed,0.01):.1f} segments/s')
   try:
-   out,ext=translate_document(f.getvalue(),Path(f.name).suffix,engine(kind,threads),src,dst,{'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],progress,ocr)
+   active=engine(kind,threads)
+   backup=[None]
+   def fallback(piece,source,destination):
+    if backup[0] is None:backup[0]=Engine(ROOT/'model',ROOT/'cache.sqlite3','nllb',threads)
+    result=backup[0].translate(piece,source,destination,2)
+    if getattr(backup[0],'untranslated',[]):return ''
+    return result
+   active.fallback=fallback if kind=='opus' else None
+   try:
+    out,ext=translate_document(f.getvalue(),Path(f.name).suffix,active,src,dst,{'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],progress,ocr)
+   finally:
+    active.fallback=None;backup.clear()
+   unresolved=getattr(active,'untranslated',[])
+   recovered=getattr(active,'recovered',[])
+   st.session_state['translation_report']={'non_traduits':unresolved,'secours_nllb':recovered}
    if target in CONVERT_OUTPUT and target!=ext.lstrip('.'):
     status.info('Conversion du résultat…');out=convert(out,ext,target);ext='.'+target
-   st.session_state['result']=(out,Path(f.name).stem+'_'+dst+ext);bar.progress(1.,text='Terminé');status.success('Document prêt')
+   st.session_state['result']=(out,Path(f.name).stem+'_'+dst+ext);bar.progress(1.,text='Terminé');status.success('Document prêt') if not unresolved else status.warning(f'Document prêt avec {len(unresolved)} passage(s) conservé(s) en langue originale. Rapport disponible.')
   except Exception as ex:status.error(str(ex))
 if 'result' in st.session_state:
+ report=st.session_state.get('translation_report',{})
+ if report.get('non_traduits') or report.get('secours_nllb'):
+  st.warning(f"{len(report.get('non_traduits',[]))} passage(s) non traduit(s) · {len(report.get('secours_nllb',[]))} récupéré(s) via NLLB.")
+  st.download_button('Télécharger le rapport de traduction',json.dumps(report,ensure_ascii=False,indent=2),file_name='rapport_traduction.json')
  out,name=st.session_state['result'];st.download_button('Enregistrer',out,file_name=name)
  if st.checkbox('Aperçu du résultat'):
   if name.endswith('.pdf'):

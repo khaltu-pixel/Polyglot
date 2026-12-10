@@ -78,6 +78,7 @@ def process(data,ext,fn,dst,ocr=False):
  raise ValueError('Format non pris en charge')
 
 def _translate_many(self,texts,src,dst,beam,progress):
+ self.untranslated=[]; self.recovered=[]
  if src==dst:
   progress(len(texts),len(texts));return list(texts)
  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
@@ -85,6 +86,7 @@ def _translate_many(self,texts,src,dst,beam,progress):
  if kind=="opus" and (src,dst)!=OPUS_PAIR:raise ValueError("OPUS-MT : allemand → français uniquement")
  if kind=="nllb":self.tok.src_lang=src
  outputs=[None]*len(texts); done=0
+ failed=set()
  def key(s):
   return hashlib.sha256(json.dumps(['v2' if kind=='nllb' else 'opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
  def bisect(s):
@@ -119,12 +121,29 @@ def _translate_many(self,texts,src,dst,beam,progress):
    a,b=bisect(piece)
    return retry(a)+retry(b)
   return render(piece,result.hypotheses[0])
+ def recover(piece):
+  # Non-linguistic symbols, numbers and punctuation do not require translation.
+  if not any(c.isalpha() for c in piece):return piece,True
+  try:
+   result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))])[0]
+   return render(piece,result.hypotheses[0]),True
+  except (RuntimeError,ValueError):
+   fallback=getattr(self,'fallback',None)
+   if fallback is not None:
+    try:
+     out=fallback(piece,src,dst)
+     if out.strip():
+      self.recovered.append(piece)
+      return out,False
+    except Exception:pass
+  self.untranslated.append(piece)
+  return piece,False
  with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
   for start in range(0,len(texts),256):
    chunk=texts[start:start+256]; pending={}; parts={}; values={}
    for i,s in enumerate(chunk):
-    if not s.strip():outputs[start+i]=s;done+=1;continue
+    if not s.strip() or not any(c.isalpha() for c in s):outputs[start+i]=s;done+=1;continue
     k=key(s);hit=db.execute('select v from translations where k=?',(k,)).fetchone()
     if hit:outputs[start+i]=hit[0];done+=1;continue
     if k not in parts:
@@ -153,19 +172,24 @@ def _translate_many(self,texts,src,dst,beam,progress):
     if results is not None and len(results)!=len(batch):raise ValueError('Lot incomplet')
     for i,k in enumerate(batch):
      piece=pending[k][0]
-     values[k]=retry(piece) if results is None else render(piece,results[i].hypotheses[0])
-    db.executemany('insert or replace into translations values (?,?)',[(k,values[k]) for k in batch]);db.commit()
+     try:
+      values[k]=retry(piece) if results is None else render(piece,results[i].hypotheses[0])
+     except (ValueError,RuntimeError) as ex:
+      if not any(word in str(ex).lower() for word in ('vide','découper','position')):raise
+      values[k],cacheable=recover(piece)
+      if not cacheable:failed.add(k)
+    db.executemany('insert or replace into translations values (?,?)',[(k,values[k]) for k in batch if k not in failed]);db.commit()
     for i,s in enumerate(chunk):
      if outputs[start+i] is not None:continue
      k=key(s);items=parts[k]
      if all(p in values for p in items):
       out=''.join(values[p] for p in items);outputs[start+i]=out;done+=1
-      db.execute('insert or replace into translations values (?,?)',(k,out))
+      if not any(p in failed for p in items):db.execute('insert or replace into translations values (?,?)',(k,out))
     db.commit();progress(done,len(texts))
    for i,s in enumerate(chunk):
     if outputs[start+i] is None:
      k=key(s);outputs[start+i]=''.join(values[p] for p in parts[k]);done+=1
-     db.execute('insert or replace into translations values (?,?)',(k,outputs[start+i]))
+     if not any(p in failed for p in parts[k]):db.execute('insert or replace into translations values (?,?)',(k,outputs[start+i]))
    db.commit();progress(done,len(texts))
  return outputs
 

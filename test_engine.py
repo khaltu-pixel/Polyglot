@@ -62,3 +62,17 @@ class Tests(unittest.TestCase):
    e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Limited();e.kind='opus'
    sample='HALLO WELT '*80
    self.assertEqual(e.translate_many([sample],*e.codes),[sample.lower()])
+
+ def test_empty_output_continues_and_never_caches_untranslated_text(self):
+  class Empty:
+   def translate_batch(self,tokens,**kw):
+    return [SimpleNamespace(hypotheses=[(['</s>'] if ''.join(t) in ('FAIL','42','RESCUE') else list(''.join(t).lower())+['</s>'])]) for t in tokens]
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Empty();e.kind='opus'
+   e.fallback=lambda t,s,d:'sauvé' if t=='RESCUE' else ''
+   progress=[]
+   self.assertEqual(e.translate_many(['HALL','FAIL','42','RESCUE','WELT'],*e.codes,progress=lambda a,b:progress.append((a,b))),['hall','FAIL','42','sauvé','welt'])
+   self.assertEqual(e.untranslated,['FAIL']);self.assertEqual(e.recovered,['RESCUE']);self.assertEqual(progress[-1],(5,5))
+   e.fallback=lambda t,s,d:'corrigé'
+   self.assertEqual(e.translate_many(['FAIL'],*e.codes),['corrigé'])
+   self.assertEqual(e.untranslated,[])
