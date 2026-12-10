@@ -1,5 +1,5 @@
 """POLYGLOT translation core: engines, sentence segmentation, quality guards, cache, EPUB/PDF/TXT."""
-import subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os, copy, unicodedata
+import shutil, subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os, copy, unicodedata
 from collections import Counter
 from pathlib import Path
 from lxml import etree
@@ -32,7 +32,7 @@ SPECIALISTS={
 # Not available as a tested CTranslate2 OPUS-MT model: fra->ita, por<->fra. NLLB handles them.
 OPUS_PAIR=('deu_Latn','fra_Latn')
 OPUS_REPO=SPECIALISTS[OPUS_PAIR]['repo']
-CACHE_VERSION='v3'   # v3: sentence-level cache entries (v2 was paragraph/node level)
+CACHE_VERSION='v4'   # v4: protected literals and glossary (v3 sentence level, v2 paragraph level)
 
 def specialist_ready(root,pair):
  spec=SPECIALISTS.get(tuple(pair))
@@ -46,6 +46,38 @@ def physical_cores():
   try:return max(1,int(subprocess.check_output(['sysctl','-n','hw.physicalcpu'],text=True,timeout=2)))
   except (OSError,ValueError,subprocess.SubprocessError):pass
  return max(1,(os.cpu_count() or 2)//2)
+
+def automatic_profile(cache_path,key,samples,measure,threads):
+ """Calibrate once, with a safe default if a profile cannot be measured."""
+ path=Path(cache_path)
+ try:
+  profiles=json.loads(path.read_text(encoding='utf-8'))
+  if not isinstance(profiles,dict):profiles={}
+ except (OSError,ValueError):profiles={}
+ if isinstance(profiles.get(key),bool):return profiles[key]
+ default=threads>=2 and threads%2==0
+ if not default:return default
+ if callable(samples):
+  try:samples=samples()
+  except Exception:return default
+ if len(samples)<24:return default
+ results=[]
+ for parallel in (False,True):
+  try:
+   elapsed,unresolved=measure(parallel,samples)
+   if elapsed>0:results.append((unresolved,elapsed,parallel))
+  except Exception:continue
+ if not results:return default
+ winner=min(results)[2]
+ # Only store a comparison when both configurations were evaluated.
+ if len(results)==2:
+  profiles[key]=winner
+  try:
+   with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as f:
+    json.dump(profiles,f);tmp=Path(f.name)
+   os.replace(tmp,path)
+  except OSError:pass
+ return winner
 
 def _sysctl(name):
  try:return subprocess.check_output(['sysctl','-n',name],text=True,timeout=2).strip()
@@ -176,6 +208,7 @@ def quality_problem(src,out,ended=True):
  """Return a problem code or None. Detects gross failures only (never style)."""
  if not ended:return 'tronqué'
  if not out.strip():return 'vide'
+ if len(src)>=65 and src.strip()==out.strip():return 'inchangé'
  w=out.lower().split()
  if len(w)>=8:
   g,n=Counter(zip(w,w[1:],w[2:])).most_common(1)[0]
@@ -197,8 +230,101 @@ def new_report():
 class Interrupted(Exception):
  """Raised between batches on pause/cancel. Finished batches are already in the cache."""
 
+# ---------------------------------------------------------------------------
+# Protected literals: URLs, e-mail addresses, symbolic expressions (AbC+DeF),
+# identifiers (ISO-9001), ISBN/DOI and letter sequences (I-A-O, A-U-M) are never
+# translated. They are replaced by short codes the engines copy unchanged
+# (measured with OPUS-MT and NLLB: 16/16), then put back verbatim. If a code is
+# lost, the sentence is translated in fragments around the literal instead.
+# ---------------------------------------------------------------------------
+PROTECTED=re.compile(r'https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<![\w+])[A-Za-zÀ-ÖØ-öø-ÿ]{2,}(?:\+[A-Za-zÀ-ÖØ-öø-ÿ]{2,})+(?![\w+])|\b[A-Z]{1,6}[-_]\d+[A-Za-z0-9_-]*\b|\b(?:ISBN|DOI)\s*[: ]\s*[\w./-]+|(?<![\w-])[A-ZÀ-ÖØ-Þ](?:[-–][A-ZÀ-ÖØ-Þ])+(?![\w-])',re.UNICODE)
+PAGE_MARK=re.compile(r'\[PAGE \d+ — [^\]\n]*\]')
+
+def clean_source(s):
+ # Only unambiguous soft hyphens.
+ return re.sub(r'(?<=\w)­\s*(?=\w)','',s)
+
+def _codes(text):
+ return (c for c in (f'ZX{17+11*i}' for i in range(10000)) if c not in text)
+def _code_rx(code):return re.compile(r'(?<![A-Za-z0-9])'+code+r'(?!\d)')
+
+def _unmask(out,table):
+ """Put literals back. None if a code was lost or duplicated by the engine."""
+ for code,_ in table:
+  if len(_code_rx(code).findall(out))!=1:return None
+ for code,orig in table:out=_code_rx(code).sub(lambda m:orig,out)
+ return out
+
+# ---------------------------------------------------------------------------
+# Universal glossary. Entries come from the user ("source -> imposed translation",
+# or an empty translation = never translate). Nothing is bundled for any author.
+# A term written with a capital letter is matched case-sensitively (names, German
+# nouns); otherwise case is ignored. Translated terms of 5+ letters also match
+# inflected forms (Wille, Willen, Willens). Every imposed term is checked in the
+# translation; when missing it is re-applied, and if that fails it is reported.
+# ---------------------------------------------------------------------------
+GLOSSARY_FIELDS=['source','cible','de','vers','note']
+
+def lower_words(texts):
+ """Words written in lower case somewhere in the document."""
+ return {w for t in texts for w in re.findall(r'\b[^\W\d_]+\b',t) if w[:1].islower()}
+
+_INITIAL=re.compile(r'(?:^|[:;.!?])[\s"„“”«»‚‘’\'(\[—–-]*$')
+def glossary_hits(rule,text):
+ """Matches of a rule. A capitalised term whose lower-case form is also used in the document
+ (German "Ich" = I / "das Ich" = the self, English "Black" = name / colour) is ambiguous at the
+ start of a sentence, where every word has a capital: those occurrences are left to the engine."""
+ return [m for m in rule['rx'].finditer(text) if not (rule.get('ambiguous') and _INITIAL.search(text[:m.start()]))]
+
+def glossary_rules(entries,src,dst,lower=None):
+ rules=[]
+ for e in entries or []:
+  term=' '.join(str(e.get('source') or '').split())
+  if not term or not re.search(r'[^\W\d_]',term):continue
+  if str(e.get('de') or '*').strip() not in ('*','',src,bcp47(src)):continue
+  if str(e.get('vers') or '*').strip() not in ('*','',dst,bcp47(dst)):continue
+  target=' '.join(str(e.get('cible') or '').split())
+  keep=not target or target==term
+  words=term.split(' ');last=words[-1]
+  suffix=r"(?:s|'s|’s)?" if keep else (r'\w{0,3}' if len(last)>=5 and last[-1].isalpha() else '')
+  flags=0 if any(c.isupper() for c in term) else re.I
+  rx=re.compile(r'(?<!\w)'+r'\s+'.join(re.escape(w) for w in words)+suffix+r'(?!\w)',flags)
+  rules.append(dict(term=term,target=target or term,keep=keep,rx=rx,ambiguous=flags==0 and lower is not None and words[0].lower() in lower))
+ rules.sort(key=lambda r:-len(r['term']))         # longest first: "machine learning model" before "machine learning"
+ return rules
+
+def term_present(out,target):
+ """Is the imposed translation in the output? Accent-insensitive and inflection-tolerant;
+ a capitalised imposed term (Moi, Soi) must keep its capital letter."""
+ words=re.findall(r'\w+',_fold(target))
+ if not words:return True
+ parts=[re.escape(w) if len(w)<5 else re.escape(w[:-2])+r'\w{0,4}' for w in words]
+ cap=target.strip()[:1].isupper()
+ return any(not cap or out[m.start()].isupper() for m in re.finditer(r'(?<!\w)'+r'\W+'.join(parts)+r'(?!\w)',_fold(out)))
+
+def read_glossary(raw):
+ """CSV/TSV bytes -> entries. Columns: source, cible[, de, vers, note]; a header row is optional."""
+ import csv
+ text=raw.decode('utf-8-sig') if isinstance(raw,bytes) else raw
+ sample=text[:4096]
+ delim='\t' if '\t' in sample else ';' if sample.count(';')>sample.count(',') else ','
+ rows=[r for r in csv.reader(io.StringIO(text),delimiter=delim) if any(c.strip() for c in r)]
+ if rows and [c.strip().lower() for c in rows[0][:2]]==['source','cible']:rows=rows[1:]
+ out=[]
+ for r in rows:
+  r=(r+['']*5)[:5]
+  if r[0].strip():out.append(dict(zip(GLOSSARY_FIELDS,[c.strip() for c in r])))
+ return out
+
+def write_glossary(entries):
+ import csv
+ b=io.StringIO();w=csv.writer(b,delimiter=';')
+ w.writerow(GLOSSARY_FIELDS)
+ for e in entries:w.writerow([e.get(k,'') or '' for k in GLOSSARY_FIELDS])
+ return b.getvalue().encode('utf-8')
+
 class Engine:
- def __init__(self,model,cache,kind="nllb",threads=None,pair=None):
+ def __init__(self,model,cache,kind="nllb",threads=None,pair=None,parallel=False):
   import ctranslate2
   from transformers import AutoTokenizer
   self.kind=kind
@@ -214,9 +340,13 @@ class Engine:
    self.codes=sorted(x for x in self.tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
    self.engine_id='nllb'
   self.threads=threads or min(8,physical_cores())
-  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.threads)
+  # parallel: two decoding workers sharing the cores (chosen by automatic_profile, measured per machine)
+  self.workers=min(2,self.threads) if parallel and self.threads%2==0 else 1
+  self.intra_threads=self.threads//self.workers
+  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.intra_threads,inter_threads=self.workers)
   self.cache=cache
   self.lock=threading.RLock()
+  self.glossary=[];self.fallback=None
  def translate(self,text,src,dst,beam=4):
   return self.translate_many([text],src,dst,beam)[0]
  def translate_many(self,texts,src,dst,beam=1,progress=lambda a,b:None,report=None,stop=None):
@@ -226,7 +356,9 @@ class Engine:
 
 def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  report=report if report is not None else new_report()
- stats=report['stats']
+ stats=report['stats'];first_issue=len(report['issues'])
+ self.untranslated=[];self.recovered=[];self.quality_warnings=[]
+ self.stats=perf={'inference_calls':0,'model_segments':0,'cache_hits':0,'inference_seconds':0.0,'retries':0}
  if src==dst:
   progress(len(texts),len(texts));return list(texts)
  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
@@ -237,8 +369,11 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  limit=240 if kind=='opus' else 400          # source tokens per model call
  hard=480 if kind=='opus' else 768           # Marian: 512 positions; NLLB: 1024
  eos=getattr(self.tok,'eos_token','</s>')
- def key(s):
-  return hashlib.sha256(json.dumps([CACHE_VERSION,engine_id,src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
+ workers=getattr(self,'workers',1)
+ entries=getattr(self,'glossary',None)
+ rules=glossary_rules(entries,src,dst,lower_words(texts) if entries else None)
+ fallback=getattr(self,'fallback',None)
+ state=Counter()                             # 'lost': kept in the source language; 'nocache': do not cache
  prefix=getattr(self,'prefix','')
  def tokens(s):return self.tok.convert_ids_to_tokens(self.tok.encode((prefix+' ' if prefix else '')+model_input(s)))
  def halves(s):
@@ -254,7 +389,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   opts={'target_prefix':[[dst]]*len(toks)} if kind=='nllb' else {}
   # Output budget follows the input: a degenerate loop stops early instead of running to the limit.
   max_len=max_len or min(hard,3*max(len(t) for t in toks)+20)
-  res=self.tr.translate_batch(toks,beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,return_end_token=True,max_batch_size=2048,batch_type='tokens',**opts,**extra)
+  perf['inference_calls']+=1;perf['model_segments']+=len(toks);t0=time.perf_counter()
+  try:res=self.tr.translate_batch(toks,beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,return_end_token=True,max_batch_size=512 if workers>1 else 2048,batch_type='tokens',**opts,**extra)
+  finally:perf['inference_seconds']+=time.perf_counter()-t0
   outs=[]
   for r in res:
    h=list(r.hypotheses[0])
@@ -270,22 +407,33 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    if len(toks)==1:return [('',False)]
    return [safe_infer([t],**kw)[0] for t in toks]
  def repair(s,out,problem,depth=0):
-  """Second chance for a suspicious sentence: wider beam, then split; else keep the best and flag it."""
-  stats['reprises']+=1
-  out2,ended2=safe_infer([tokens(s)],b=max(beam,4),max_len=hard,repetition_penalty=1.15)[0]
-  p2=quality_problem(s,out2,ended2)
-  if p2 is None:return out2
-  if p2!='nombres' and depth<3:
+  """Second chance for a suspicious sentence: wider beam, then split, then the NLLB fallback
+  if one is set; else keep the best usable output and flag it, or the source text."""
+  if problem=='inchangé':out2,p2=out,problem       # copied unchanged (often another language): a wider beam copies it again
+  else:
+   stats['reprises']+=1;perf['retries']+=1
+   out2,ended2=safe_infer([tokens(s)],b=max(beam,4),max_len=hard,repetition_penalty=1.15)[0]
+   p2=quality_problem(s,out2,ended2)
+   if p2 is None:return out2
+  if p2 not in ('nombres','inchangé') and depth<3:          # unchanged text (another language?): splitting does not help
    h=halves(s)
    if h:
     stats['redécoupages']+=1
     return ' '.join(translate_piece(x,depth+1) for x in h)
+  if fallback is not None:
+   try:
+    fb=fallback(s,src,dst)
+    if fb and fb.strip() and quality_problem(s,fb) is None:
+     stats['secours NLLB']+=1;state['nocache']+=1;state['fallback']+=1
+     return fb
+   except Exception:pass
   for o,p in ((out2,p2),(out,problem)):
    if p not in ('tronqué','vide','répétition','ajout') and o.strip():   # never keep invented text
     report['issues'].append({'type':p,'source':s,'sortie':o});stats['signalés']+=1
     return o
   # Nothing usable: keep the original text rather than lose or invent content.
   report['issues'].append({'type':'non traduit','source':s,'sortie':s});stats['non traduits']+=1
+  state['lost']+=1;state['nocache']+=1
   return s
  def translate_piece(s,depth=0):
   if not needs_model(s):return s
@@ -295,14 +443,90 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   out,ended=safe_infer([tokens(s)])[0]
   p=quality_problem(s,out,ended)
   return out if p is None else repair(s,out,p,depth)
+ meta={}
+ def prepare(u):
+  """Masked model input, literal table, translated glossary rules and cache signature of a unit."""
+  spans=[(m.start(),m.end()) for m in PROTECTED.finditer(u)]
+  hits=[]
+  for r in rules:
+   found=False
+   for m in glossary_hits(r,u):
+    if any(a<m.end() and m.start()<b for a,b in spans):continue
+    found=True
+    if not r['keep']:break
+    spans.append(m.span())                       # every occurrence of a never-translate term
+   if found:hits.append(r)
+  spans.sort();codes=_codes(u);table=[];parts=[];pos=0
+  for a,b in spans:
+   c=next(codes);parts.append(u[pos:a]+c);table.append((c,u[a:b]));pos=b
+  parts.append(u[pos:])
+  sig=[(r['term'],r['target'],r['keep']) for r in hits]
+  meta[u]=(''.join(parts),table,[r for r in hits if not r['keep']],sig)
+  return meta[u]
+ def key(u):
+  sig=meta[u][3] if u in meta else []
+  return hashlib.sha256(json.dumps([CACHE_VERSION,engine_id,src,dst,beam,u]+([sig] if sig else []),ensure_ascii=False).encode()).hexdigest()
+ def fragments(u,table):
+  """Fallback when the engine lost a code: translate the text around each literal separately."""
+  stats['fragments autour des éléments protégés']+=1
+  rx=re.compile('('+'|'.join(re.escape(c) for c,_ in table)+')');orig=dict(table);out=[]
+  for piece in rx.split(meta[u][0]):
+   if piece in orig:out.append(orig[piece]);continue
+   lead=piece[:len(piece)-len(piece.lstrip())];trail=piece[len(piece.rstrip()):]
+   out.append(lead+(translate_piece(piece.strip()) if piece.strip() else '')+trail)
+  return ''.join(out)
+ def attempt(masked,table,trules):
+  out,ended=safe_infer([tokens(masked)])[0]
+  if quality_problem(masked,out,ended):return None
+  out=_unmask(out,table)
+  return out if out is not None and all(term_present(out,r['target']) for r in trules) else None
+ def enforce(u,out,trules):
+  """Imposed glossary translations: verify, re-apply, else report (never silently)."""
+  missing=[r for r in trules if not term_present(out,r['target'])]
+  if not missing:
+   stats['termes du glossaire respectés']+=len(trules);return out
+  masked,table,_,_=meta[u]
+  # 1. the imposed term written into the source sentence (keeps the engine's grammar)
+  def replace(text,r,fn):
+   out=[];pos=0
+   for m in glossary_hits(r,text):out.append(text[pos:m.start()]+fn(m));pos=m.end()
+   return ''.join(out)+text[pos:]
+  m2=masked
+  for r in missing:m2=replace(m2,r,lambda m,t=r['target']:t)
+  cand=attempt(m2,table,trules)
+  if cand is None:
+   # 2. the term replaced by a code, the code replaced by the imposed term
+   t2=list(table);m3=masked;codes=_codes(masked+' '.join(c for c,_ in table))
+   for r in missing:
+    def sub(m,r=r):
+     c=next(codes);t2.append((c,r['target']));return c
+    m3=replace(m3,r,sub)
+   cand=attempt(m3,t2,trules)
+  if cand is not None:
+   stats['termes du glossaire respectés']+=len(trules);stats['termes du glossaire réimposés']+=len(missing)
+   if dst[:3]=='fra':                          # "le âme" -> "l'âme" in front of an inserted term
+    for r in missing:
+     if re.match(r'[aeiouyàâäéèêëîïôöûüœæ]',r['target'],re.I):
+      cand=re.sub(r"(?<!\w)([Ll]e|[Ll]a|[Dd]e|[Qq]ue|[Jj]e|[Mm]e|[Tt]e|[Ss]e|[Nn]e)\s+(?="+re.escape(r['target'])+r")",lambda m:m.group(1)[:-1]+"'",cand)
+   return cand
+  for r in missing:
+   report['issues'].append({'type':'glossaire','source':u,'sortie':out,'terme':r['term']+' → '+r['target']});stats['termes du glossaire non appliqués']+=1
+  stats['termes du glossaire respectés']+=len(trules)-len(missing)
+  return out
+ def finish_unit(u,raw):
+  masked,table,trules,_=meta[u]
+  out=_unmask(raw,table) if table else raw
+  if out is None:out=fragments(u,table)
+  if trules:out=enforce(u,out,trules)
+  return restore_typography(u,out,dst)
  def plan(s):
   """[('copy', text) | ('model', [units])] for one text; units are normalised sentences."""
   pieces,tail=split_sentences(s)
   out=[]
   for sep,sent in pieces:
    out.append(('copy',sep))
-   norm=' '.join(sent.split())
-   if not needs_model(norm):out.append(('copy',sent));stats['copiés']+=1;continue
+   norm=' '.join(clean_source(sent).split())
+   if PAGE_MARK.fullmatch(norm) or not needs_model(PROTECTED.sub(' ',norm)):out.append(('copy',sent));stats['copiés']+=1;continue
    stack=[norm];units=[]
    while stack:
     u=stack.pop(0)
@@ -314,6 +538,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   out.append(('copy',tail))
   return out
  outputs=[None]*len(texts);done=0
+ capacity,budget=(128,4096) if workers>1 else (64,2048)
  with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
   for start in range(0,len(texts),256):
@@ -326,9 +551,19 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
      if kind_!='model':continue
      for u in item:
       if u in values or u in pending:continue
+      masked=prepare(u)[0]
+      if not needs_model(re.sub(r'ZX\d+',' ',masked)):
+       values[u]=finish_unit(u,masked);continue                      # only literals / kept terms
       hit=db.execute('select v from translations where k=?',(key(u),)).fetchone()
-      if hit:values[u]=hit[0];stats['cache']+=1
-      else:pending[u]=tokens(u)
+      if hit:
+       values[u]=hit[0];stats['cache']+=1;perf['cache_hits']+=1
+       trules=meta[u][2]                      # glossary report also covers sentences from the cache
+       if trules:
+        missing=[r for r in trules if not term_present(hit[0],r['target'])]
+        stats['termes du glossaire respectés']+=len(trules)-len(missing)
+        for r in missing:
+         report['issues'].append({'type':'glossaire','source':u,'sortie':hit[0],'terme':r['term']+' → '+r['target']});stats['termes du glossaire non appliqués']+=1
+      else:pending[u]=tokens(masked)
    # Similar lengths reduce padding; the original order is rebuilt from the plans.
    ordered=sorted(pending,key=lambda u:len(pending[u]))
    def finish():
@@ -341,20 +576,26 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    while ordered:
     if stop and stop():raise Interrupted('Traduction suspendue')
     batch=[];size=0
-    while ordered and len(batch)<64:
+    while ordered and len(batch)<capacity:
      n=len(pending[ordered[0]])
-     if batch and size+n>2048:break
+     if batch and size+n>budget:break
      batch.append(ordered.pop(0));size+=n
     results=safe_infer([pending[u] for u in batch])
     if len(results)!=len(batch):raise ValueError('Lot incomplet')
+    store=[]
     for u,(out,ended) in zip(batch,results):
      stats['phrases']+=1
-     p=quality_problem(u,out,ended)
-     values[u]=restore_typography(u,out if p is None else repair(u,out,p),dst)
-    db.executemany('insert or replace into translations values (?,?)',[(key(u),values[u]) for u in batch]);db.commit()
+     before=state.copy();masked=meta[u][0]
+     p=quality_problem(masked,out,ended)
+     values[u]=finish_unit(u,out if p is None else repair(masked,out,p))
+     if state['lost']>before['lost']:self.untranslated.append(u)
+     if state['fallback']>before['fallback']:self.recovered.append(u)
+     if state['nocache']==before['nocache']:store.append((key(u),values[u]))
+    db.executemany('insert or replace into translations values (?,?)',store);db.commit()
     finish();progress(done,len(texts))
    finish();progress(done,len(texts))
  stats['segments']+=len(texts)
+ self.quality_warnings=[{'source':i['source'],'reason':i['type']} for i in report['issues'][first_issue:]]
  return outputs
 
 def benchmark(engine,src,dst,texts,beam=1):
@@ -570,24 +811,130 @@ def epub(data,fn,dst,stats=None):
    dest.writestr(info,raw)
  return out.getvalue()
 
-def pdf_text(data,ocr=False):
+def ocr_executable():
+ for path in (shutil.which('tesseract'),'/usr/local/bin/tesseract','/opt/homebrew/bin/tesseract'):
+  if path and Path(path).is_file():return path
+ return None
+
+# Apple Vision runs locally through macOS's built-in scripting bridge.
+VISION_SCRIPT = r"""
+ObjC.import('Foundation');
+ObjC.import('Vision');
+function run(argv) {
+    var request = $.VNRecognizeTextRequest.alloc.init;
+    request.recognitionLevel = 0;
+    request.usesLanguageCorrection = true;
+    var err = Ref();
+    var supported = ObjC.deepUnwrap(request.supportedRecognitionLanguagesAndReturnError(err));
+    if (!supported || !supported.length) throw Error('Vision: languages unavailable');
+    var wanted = argv[1];
+    var match = supported.filter(function(s) { return s === wanted; })[0];
+    if (!match) match = supported.filter(function(s) {
+        return s.split('-')[0] === wanted.split('-')[0] && wanted.indexOf('zh-') !== 0;
+    })[0];
+    if (!match) throw Error('Vision: unsupported OCR language ' + wanted);
+    request.recognitionLanguages = $([match]);
+    var url = $.NSURL.fileURLWithPath(argv[0]);
+    var handler = $.VNImageRequestHandler.alloc.initWithURLOptions(url, $.NSDictionary.dictionary);
+    if (!handler.performRequestsError($([request]), err)) throw Error('Vision: recognition failed');
+    var observations = request.results;
+    var lines = [];
+    for (var i = 0; i < observations.count; i++) {
+        var candidates = observations.objectAtIndex(i).topCandidates(1);
+        if (candidates.count) lines.push(ObjC.unwrap(candidates.objectAtIndex(0).string));
+    }
+    return JSON.stringify(lines);
+}
+"""
+VISION_LANGS=dict(zip('eng deu fra spa ita por nld rus ukr jpn kor ara arb heb tur swe dan fin nor nob pol ces ron ell hin vie tha ind msa'.split(),'en de fr es it pt nl ru uk ja ko ar ar he tr sv da fi no nb pl cs ro el hi vi th id ms'.split()))
+
+def vision_available():
+ return platform.system()=='Darwin' and Path('/usr/bin/osascript').is_file() and Path('/System/Library/Frameworks/Vision.framework').exists()
+
+def ocr_backend():
+ return 'Apple Vision (macOS, sans installation)' if vision_available() else 'Tesseract' if ocr_executable() else None
+
+def vision_ocr(bitmap,src_lang):
+ code=src_lang.split('_')[0]
+ lang=('zh-Hans' if src_lang.endswith('Hans') else 'zh-Hant') if code=='zho' else VISION_LANGS.get(code)
+ if not lang:raise ValueError('Langue non prise en charge par Apple Vision : '+code)
+ with tempfile.TemporaryDirectory() as d:
+  image=Path(d)/'page.png';image.write_bytes(bitmap)
+  script=Path(d)/'ocr.js';script.write_text(VISION_SCRIPT,encoding='utf-8')
+  result=subprocess.run(['/usr/bin/osascript','-l','JavaScript',str(script),str(image),lang],capture_output=True,timeout=120,check=True)
+  lines=json.loads(result.stdout.decode('utf-8'))
+  if not isinstance(lines,list) or not all(isinstance(line,str) for line in lines):raise ValueError('Résultat OCR invalide')
+  return '\n'.join(lines).strip()
+
+def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
+ """Return page text and explicit notices, without discarding scanned pages silently."""
+ pages=[]; notices=[]
+ native=ocr and vision_available()
+ exe=ocr_executable() if ocr else None
+ lang=src_lang.split('_')[0]
+ lang={'zho':'chi_sim' if src_lang.endswith('Hans') else 'chi_tra','nld':'nld','ces':'ces','ron':'ron','ell':'ell','heb':'heb','swh':'swa'}.get(lang,lang)
+ installed=set()
+ if exe:
+  try:
+   result=subprocess.run([exe,'--list-langs'],capture_output=True,text=True,timeout=15,check=True)
+   installed=set(result.stdout.splitlines())
+  except (OSError,subprocess.SubprocessError):exe=None
  with fitz.open(stream=data,filetype='pdf') as doc:
   if doc.needs_pass:raise ValueError('PDF protégé')
-  for i,p in enumerate(doc):
+  for i,p in enumerate(doc,1):
    t=p.get_text(sort=True).strip()
-   if not t and ocr:
-    try:t=p.get_text(textpage=p.get_textpage_ocr(language='deu+eng+fra',dpi=200,full=True)).strip()
-    except Exception as e:raise ValueError(f'OCR page {i+1} : installer Tesseract et les langues deu, eng, fra') from e
-   if not t:raise ValueError(f'Page {i+1} sans texte : OCR nécessaire ou page blanche')
-   yield t
+   if t:
+    pages.append((i,t));continue
+   # A truly blank page needs no OCR. Images and vector outlines may contain text.
+   pix=p.get_pixmap(matrix=fitz.Matrix(.5,.5),colorspace=fitz.csGRAY,alpha=False)
+   blank=all(v>=250 for v in pix.samples)
+   if blank:
+    notices.append({'page':i,'reason':'Page blanche','status':'blank'});pages.append((i,''));continue
+   reason='Page sans texte extractible : OCR nécessaire'
+   if ocr:
+    bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
+    if native:
+     try:
+      t=vision_ocr(bitmap,src_lang)
+      if t:pages.append((i,t));continue
+      reason='Apple Vision : aucun texte détecté'
+     except (OSError,ValueError,subprocess.SubprocessError) as ex:
+      detail=getattr(ex,'stderr',None)
+      reason='Apple Vision : '+(detail.decode('utf-8',errors='replace').strip()[:250] if isinstance(detail,bytes) else str(ex))
+    if exe and lang in installed:
+     try:
+      result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
+      t=result.stdout.decode('utf-8',errors='replace').strip()
+      if t:pages.append((i,t));continue
+      reason='OCR sans texte détecté (image ou scan illisible)'
+     except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
+    elif not native:reason=f'Langue OCR manquante : {lang}' if exe else 'Aucun moteur OCR détecté'
+   notices.append({'page':i,'reason':reason,'status':'unread'});pages.append((i,''))
+ if not any(t for _,t in pages):
+  if any(n['status']=='unread' for n in notices):
+   raise ValueError('Aucun texte extractible dans ce PDF. '+next(n['reason'] for n in notices if n['status']=='unread')+'. Vérifiez que l’OCR est activé et que le moteur prend en charge la langue source.')
+  raise ValueError('PDF entièrement blanc : aucun texte à traduire.')
+ return pages,notices
+
+def pdf_text(data,ocr=False):
+ pages,_=pdf_pages(data,ocr)
+ yield from (t for _,t in pages if t)
 
 def paragraphs(text,fn):
- """Translate blank-line separated paragraphs; the engine then splits sentences and lines."""
+ """Translate blank-line separated paragraphs; the engine then splits sentences and lines.
+ PDF page markers ([PAGE n — ...]) are copied, never translated."""
  parts=re.split(r'(\n[ \t]*\n\s*)',text)
- return ''.join(p if i%2 or not p.strip() else fn(p) for i,p in enumerate(parts))
+ return ''.join(p if i%2 or not p.strip() or PAGE_MARK.fullmatch(p.strip()) else fn(p) for i,p in enumerate(parts))
+
+def pdf_document(data,ocr=False,src_lang='eng_Latn'):
+ """PDF -> plain text, one block per page; pages that could not be read are marked, never dropped."""
+ pages,notices=pdf_pages(data,ocr,src_lang)
+ unread={n['page'] for n in notices if n['status']=='unread'}
+ text='\n\n'.join(t if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages)
+ return text,notices
 
 def process(data,ext,fn,dst,ocr=False,stats=None):
  if ext=='.epub':return epub(data,fn,dst,stats),'.epub'
- if ext=='.pdf':return '\n\n'.join(paragraphs(t,fn) for t in pdf_text(data,ocr)).encode(),'.txt'
+ if ext=='.pdf':return paragraphs(pdf_document(data,ocr)[0],fn).encode(),'.txt'
  if ext=='.txt':return paragraphs(data.decode('utf-8-sig'),fn).encode(),'.txt'
  raise ValueError('Format non pris en charge')

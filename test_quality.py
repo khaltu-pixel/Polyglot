@@ -148,7 +148,7 @@ class Formats(unittest.TestCase):
 class Jobs(unittest.TestCase):
  def test_queue_runs_saves_and_reloads(self):
   with tempfile.TemporaryDirectory() as d:
-   q=Queue(d,lambda kind,threads,pair:engine(d))
+   q=Queue(d,lambda options,samples:engine(d))
    jid=q.add('buch.txt','Das ist gut.\n\nZweiter Absatz.'.encode(),dict(kind='nllb',threads=1,pair=['deu_Latn','fra_Latn'],src='deu_Latn',dst='fra_Latn',beam=1))
    for _ in range(100):
     if q.list()[0]['status'] in ('terminé','erreur'):break

@@ -5,3 +5,5 @@ model/
 .update-backup/
 jobs/
 traductions/
+cpu-profiles.json
+glossaires/

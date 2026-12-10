@@ -2,31 +2,58 @@ import os,base64,time,sys,subprocess,platform,threading,gc,json,shutil,csv,io
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
-from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,installed_specialists,hardware
+from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,installed_specialists,hardware,automatic_profile,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue
 ROOT=Path(__file__).resolve().parent
-st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide')
+st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text().replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>11 / NIGHT SKY</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>12 / NIGHT SKY</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
  def __init__(self):self.lock=threading.Lock();self.key=None;self.engine=None
- def get(self,kind,threads,pair=None):
+ def get(self,kind,threads,pair=None,parallel=False):
   pair=tuple(pair) if kind=='opus' else None
   with self.lock:
-   if self.key!=(kind,threads,pair):
+   if self.key!=(kind,threads,pair,parallel):
     self.engine=None;self.key=None;gc.collect()
     path=ROOT/'model' if kind=='nllb' else ROOT/'model'/SPECIALISTS[pair]['dir']
-    self.engine=Engine(path,ROOT/'cache.sqlite3',kind,threads,pair=pair);self.key=(kind,threads,pair)
+    self.engine=Engine(path,ROOT/'cache.sqlite3',kind,threads,pair=pair,parallel=parallel);self.key=(kind,threads,pair,parallel)
    return self.engine
  def unload(self):
   with self.lock:self.engine=None;self.key=None;gc.collect()
 
+def make_engine(o,samples):
+ """Engine for one job: CPU layout calibrated once per machine and engine (cpu-profiles.json),
+ then an NLLB fallback for the rare sentences a specialised engine cannot translate."""
+ kind,threads,pair,src,dst,beam=o['kind'],o['threads'],tuple(o['pair']),o['src'],o['dst'],o['beam']
+ def measure(parallel,texts):
+  elapsed,_,_=benchmark(loader().get(kind,threads,pair,parallel),src,dst,texts,beam)
+  return elapsed,len(getattr(loader().engine,'untranslated',[]))
+ key=f'v1:{platform.machine()}:{platform.processor()}:{kind}:{threads}:{beam}'
+ parallel=automatic_profile(ROOT/'cpu-profiles.json',key,samples,measure,threads) if src!=dst else False
+ engine=loader().get(kind,threads,pair,parallel)
+ if kind=='opus' and (ROOT/'model/model.bin').is_file():
+  backup=[]
+  def fallback(piece,source,destination):
+   if not backup:backup.append(Engine(ROOT/'model',ROOT/'cache.sqlite3','nllb',threads))
+   out=backup[0].translate(piece,source,destination,2)
+   return '' if backup[0].untranslated else out
+  engine.fallback=fallback
+ return engine
+
 @st.cache_resource
 def loader():return Loader()
 @st.cache_resource
-def queue():return Queue(ROOT,loader().get)
+def queue():return Queue(ROOT,make_engine)
+GLOSSARIES=ROOT/'glossaires'
+def glossary_names():return sorted(p.stem for p in GLOSSARIES.glob('*.csv')) if GLOSSARIES.is_dir() else []
+def glossary_load(name):
+ try:return read_glossary((GLOSSARIES/(name+'.csv')).read_bytes())
+ except OSError:return []
+def glossary_save(name,entries):
+ GLOSSARIES.mkdir(exist_ok=True);tmp=GLOSSARIES/(name+'.csv.tmp');tmp.write_bytes(write_glossary(entries));os.replace(tmp,GLOSSARIES/(name+'.csv'))
+def safe_name(n):return ''.join(c for c in n.strip() if c.isalnum() or c in ' -_').strip()[:60]
 @st.cache_data(ttl=60)
 def diagnosis():return hardware()
 def busy():return any(j['status'] in ('en cours','en attente') for j in queue().list())
@@ -75,8 +102,8 @@ with st.sidebar:
   mac=platform.mac_ver()[0]
   url='https://download.calibre-ebook.com/7.26.0/' if mac.startswith('13.') else 'https://calibre-ebook.com/download'
   st.link_button('Installer Calibre compatible',url)
- st.write('OCR : '+('Tesseract détecté' if shutil.which('tesseract') else 'non détecté'))
- st.link_button('Aide installation OCR','https://tesseract-ocr.github.io/tessdoc/Installation.html')
+ st.write('OCR : '+(ocr_backend() or 'non détecté'))
+ if not ocr_backend():st.link_button('Aide installation OCR','https://tesseract-ocr.github.io/tessdoc/Installation.html')
  if st.button('Rechercher une mise à jour'):
   try:
    st.session_state['update']=check()
@@ -92,7 +119,7 @@ with st.sidebar:
 
 @st.cache_data
 def codes():return languages(ROOT/'model')
-mode=st.radio('Atelier',['Traduction','Conversion'],horizontal=True)
+mode=st.radio('Atelier',['Traduction','Glossaires','Conversion'],horizontal=True)
 if mode=='Conversion':
  f=st.file_uploader('Document source',type=CONVERT_INPUT)
  target=st.selectbox('Format de sortie',CONVERT_OUTPUT)
@@ -107,41 +134,69 @@ if mode=='Conversion':
   except Exception as ex:st.error(str(ex))
  if 'result' in st.session_state:
   out,name=st.session_state['result'];st.download_button('Enregistrer',out,file_name=name)
+elif mode=='Glossaires':
+ st.caption('Un glossaire impose une traduction pour un terme, ou interdit de le traduire (colonne « cible » vide) : noms propres, termes techniques, vocabulaire d’un auteur ou d’un domaine. '
+  'Un terme écrit avec une majuscule est cherché en respectant la casse, une traduction imposée écrite avec une majuscule (Moi, Soi) la garde ; les formes fléchies des termes de 5 lettres ou plus sont reconnues (Wille, Willen). '
+  'Chaque terme imposé est vérifié dans la traduction ; s’il manque, il est réimposé, sinon il est signalé dans le rapport. Colonnes « de » / « vers » : code de langue (deu_Latn, fr…) ou vide pour toutes.')
+ names=glossary_names()
+ c1,c2=st.columns([2,1])
+ if st.session_state.get('gl_created') in names:st.session_state['gl_choice']=st.session_state.pop('gl_created')
+ choice=c1.selectbox('Glossaire',['Nouveau glossaire…']+names,key='gl_choice')
+ if choice=='Nouveau glossaire…':
+  new_name=safe_name(c2.text_input('Nom',placeholder='ex. Philosophie, Médical, Projet X'))
+  upload=st.file_uploader('Importer un fichier CSV / TSV (optionnel) : source ; cible ; de ; vers ; note',type=['csv','tsv','txt'])
+  if st.button('Créer',disabled=not new_name or new_name in names):
+   try:glossary_save(new_name,read_glossary(upload.getvalue()) if upload else []);st.session_state['gl_created']=new_name;st.rerun()
+   except (ValueError,UnicodeDecodeError) as ex:st.error(f'Fichier illisible : {ex}')
+ else:
+  entries=glossary_load(choice)
+  edited=st.data_editor([{k:e.get(k,'') for k in GLOSSARY_FIELDS} for e in entries] or [{k:'' for k in GLOSSARY_FIELDS}],num_rows='dynamic',use_container_width=True,key='ged'+choice,
+   column_config={'source':st.column_config.TextColumn('source',help='Terme dans la langue originale'),'cible':st.column_config.TextColumn('cible',help='Traduction imposée ; vide = ne jamais traduire'),
+                  'de':st.column_config.TextColumn('de',help='Langue source (vide = toutes)'),'vers':st.column_config.TextColumn('vers',help='Langue cible (vide = toutes)')})
+  b1,b2,b3=st.columns(3)
+  if b1.button('Enregistrer',type='primary'):
+   glossary_save(choice,[{k:str(r.get(k) or '').strip() for k in GLOSSARY_FIELDS} for r in edited if str(r.get('source') or '').strip()]);st.toast('Glossaire enregistré')
+  b2.download_button('Exporter (CSV)',write_glossary(entries),file_name=choice+'.csv')
+  if b3.button('Supprimer ce glossaire'):(GLOSSARIES/(choice+'.csv')).unlink(missing_ok=True);st.rerun()
 else:
  files=st.file_uploader('Documents source (un ou plusieurs)',type=FORMATS,accept_multiple_files=True)
  try:available=codes()
  except Exception as ex:st.error(f'Moteur indisponible : {ex}');st.stop()
  a,b=st.columns(2);src=a.selectbox('Langue originale',available,index=available.index('deu_Latn'),format_func=label);dst=b.selectbox('Langue cible',available,index=available.index('fra_Latn'),format_func=label)
- quality=st.radio('Mode',['Automatique','Rapide','Équilibré','Approfondi'],horizontal=True)
- st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4. Le cache conserve les traductions entre les sessions.')
+ c1,c2=st.columns(2)
+ target=c1.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
+ names=glossary_names()
+ gloss=c2.selectbox('Glossaire',['Aucun']+names,help='Termes imposés ou à ne jamais traduire. Gérez-les dans l’atelier « Glossaires ».')
  has_specialist=(src,dst) in installed
- choices=['Automatique','NLLB']+(['OPUS-MT'] if has_specialist else [])
- selection=st.selectbox('Moteur',choices)
- threads=st.selectbox('CPU — threads',[min(8,physical_cores()),*sorted(set([1,2,4,8])-{min(8,physical_cores())})])
+ with st.expander('Options avancées'):
+  quality=st.radio('Mode',['Automatique','Rapide','Équilibré','Approfondi'],horizontal=True)
+  st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4. Le cache conserve les traductions entre les sessions.')
+  choices=['Automatique','NLLB']+(['OPUS-MT'] if has_specialist else [])
+  selection=st.selectbox('Moteur',choices)
+  auto=min(8,physical_cores())
+  threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. La répartition des calculs est mesurée automatiquement à la première utilisation.')
+  ocr=st.checkbox('OCR des pages PDF numérisées',value=bool(ocr_backend()),disabled=not ocr_backend(),help=ocr_backend() or 'Aucun moteur OCR détecté')
+  if has_specialist and src=='deu_Latn' and st.button('Comparer les moteurs (sans cache)',disabled=busy()):
+   samples=['Die Energiearbeit erfordert eine sorgfältige Vorbereitung.','Die Bedeutung der Formel hängt vom Zusammenhang ab.','Der Schüler liest das Buch und schreibt seine Beobachtungen auf.','Es ist wichtig, die einzelnen Schritte zu unterscheiden.','Die Übung wird am nächsten Morgen wiederholt.','Die Konzentration auf das Ziel bleibt während der gesamten Arbeit erhalten.']
+   rows=[]
+   try:
+    for candidate in ('nllb','opus'):
+     with st.spinner(f'Benchmark {candidate}…'):
+      elapsed,speed,translations=benchmark(loader().get(candidate,threads,(src,dst)),src,dst,samples)
+     rows.append({'Moteur':candidate,'Threads':threads,'Secondes':round(elapsed,2),'Segments/s':round(speed,2),'Exemple':translations[0]})
+    st.session_state['benchmark']=rows
+   except Exception as ex:st.error(str(ex))
+  if 'benchmark' in st.session_state and has_specialist:
+   rows=st.session_state['benchmark'];st.dataframe(rows)
+   winner=max(rows,key=lambda row:row['Segments/s'])
+   st.caption(f"Plus rapide sur cet échantillon : {winner['Moteur']}. Vérifiez aussi la qualité.")
  kind=engine_choice(src,dst,quality,installed,selection)
- if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs.')
- st.caption('Moteur sélectionné : '+('OPUS-MT spécialisé' if kind=='opus' else 'NLLB universel'))
- if has_specialist and src=='deu_Latn' and st.button('Comparer les moteurs (sans cache)',disabled=busy()):
-  samples=['Die Energiearbeit erfordert eine sorgfältige Vorbereitung.','Die Bedeutung der Formel hängt vom Zusammenhang ab.','Der Schüler liest das Buch und schreibt seine Beobachtungen auf.','Es ist wichtig, die einzelnen Schritte zu unterscheiden.','Die Übung wird am nächsten Morgen wiederholt.','Die Konzentration auf das Ziel bleibt während der gesamten Arbeit erhalten.']
-  rows=[]
-  try:
-   for candidate in ('nllb','opus'):
-    for count in sorted({min(8,physical_cores()),min(8,os.cpu_count() or 1)}):
-     with st.spinner(f'Benchmark {candidate} · {count} threads…'):
-      elapsed,speed,translations=benchmark(loader().get(candidate,count,(src,dst)),src,dst,samples)
-     rows.append({'Moteur':candidate,'Threads':count,'Secondes':round(elapsed,2),'Segments/s':round(speed,2),'Exemple':translations[0]})
-   st.session_state['benchmark']=rows
-  except Exception as ex:st.error(str(ex))
- if 'benchmark' in st.session_state and has_specialist:
-  rows=st.session_state['benchmark'];st.dataframe(rows)
-  winner=max(rows,key=lambda row:row['Segments/s'])
-  st.caption(f"Plus rapide sur cet échantillon : {winner['Moteur']} · {winner['Threads']} threads. Vérifiez aussi la qualité.")
- ocr=st.checkbox('OCR PDF (Tesseract externe)')
- target=st.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
- st.caption('EPUB, DOCX, ODT, PPTX : ressources et styles conservés, phrases traduites en entier. PDF : extraction texte, pas de conservation de mise en page.')
- if st.button('Ajouter à la file de traduction',disabled=not files):
+ if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs (barre latérale).')
+ st.caption('Traduction locale · '+('moteur OPUS-MT spécialisé' if kind=='opus' else 'moteur NLLB universel')+' · EPUB, DOCX, ODT, PPTX : styles et ressources conservés · PDF : texte extrait, mise en page non conservée.')
+ if st.button('Ajouter à la file de traduction',disabled=not files,type='primary'):
+  entries=glossary_load(gloss) if gloss!='Aucun' else []
   for f in files:
-   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,target=target))
+   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,target=target,glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
 
  @st.fragment(run_every=2)
@@ -173,14 +228,37 @@ else:
      with st.expander('Rapport de contrôle'):
       s=rep['stats']
       st.write(f"Phrases traduites : {s.get('phrases',0)} · depuis le cache : {s.get('cache',0)} · copiées telles quelles (ponctuation, nombres) : {s.get('copiés',0)}")
-      st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
+      st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · secours NLLB : {s.get('secours NLLB',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
       if s.get('paragraphes mixtes') or s.get('paragraphes fusionnés'):
        st.write(f"Mises en forme replacées : {s.get('mises en forme replacées',0)} · non replacées (texte conservé, style perdu) : {s.get('mises en forme non replacées',0)}")
+      if j['options'].get('glossary_name'):
+       st.write(f"Glossaire « {j['options']['glossary_name']} » : termes respectés {s.get('termes du glossaire respectés',0)} (dont réimposés {s.get('termes du glossaire réimposés',0)}) · non appliqués {s.get('termes du glossaire non appliqués',0)}")
+      if rep.get('pdf'):
+       st.write('Pages PDF sans texte :');st.dataframe([{'Page':n['page'],'Motif':n['reason']} for n in rep['pdf']],use_container_width=True)
       if rep.get('issues'):
-       st.dataframe([{'Type':i['type'],'Source':i['source'],'Sortie':i['sortie']} for i in rep['issues']],use_container_width=True)
-       buf=io.StringIO();w=csv.writer(buf);w.writerow(['type','source','sortie']);w.writerows([[i['type'],i['source'],i['sortie']] for i in rep['issues']])
+       st.dataframe([{'Type':i['type'],'Source':i['source'],'Sortie':i['sortie'],'Terme':i.get('terme','')} for i in rep['issues']],use_container_width=True)
+       buf=io.StringIO();w=csv.writer(buf);w.writerow(['type','source','sortie','terme']);w.writerows([[i['type'],i['source'],i['sortie'],i.get('terme','')] for i in rep['issues']])
        st.download_button('Exporter les passages signalés (CSV)',buf.getvalue().encode('utf-8-sig'),file_name=Path(j['name']).stem+'_controle.csv',key='csv'+jid)
       else:st.caption('Aucun passage signalé.')
+      st.download_button('Rapport complet (JSON)',json.dumps(rep,ensure_ascii=False,indent=1).encode('utf-8'),file_name=Path(j['name']).stem+'_rapport.json',key='json'+jid)
+      if rep.get('performance'):st.caption('Performance : '+' · '.join(f'{k} {round(v,1) if isinstance(v,float) else v}' for k,v in rep['performance'].items()))
+    if rep.get('terminologie') and st.toggle('Terminologie',key='t'+jid,help='Termes du glossaire et noms propres probables : cohérence dans tout le document'):
+     st.caption('« respecté » : segments dont la traduction contient le terme imposé (glossaire) ou le nom inchangé (noms propres probables). Cochez des termes pour les ajouter à un glossaire ; cible vide = ne jamais traduire.')
+     rows=st.data_editor([{'ajouter':False,'terme':r['terme'],'cible':'' if r['origine']!='glossaire' else r['traduction imposée'],'origine':r['origine'],'segments':r['segments'],'respecté':r['respecté']} for r in rep['terminologie']],
+                         disabled=['terme','origine','segments','respecté'],use_container_width=True,key='te'+jid,height=260)
+     g1,g2=st.columns([2,1])
+     names=glossary_names()
+     dest=g1.selectbox('Glossaire de destination',names+['Nouveau : '+Path(j['name']).stem],key='tg'+jid)
+     if g2.button('Ajouter la sélection',key='ta'+jid):
+      name=safe_name(dest.removeprefix('Nouveau : ')) or 'Glossaire'
+      entries=glossary_load(name);known={e['source'] for e in entries}
+      o=j['options']
+      entries+=[{'source':r['terme'],'cible':(r['cible'] or '').strip(),'de':o['src'],'vers':o['dst'],'note':''} for r in rows if r['ajouter'] and r['terme'] not in known]
+      glossary_save(name,entries);st.toast(f'Glossaire « {name} » : {len(entries)} entrées. « Retraduire » l’applique ; le cache rend la reprise rapide.')
+      st.session_state['gl'+jid]=name
+    regloss=st.session_state.get('gl'+jid) or j['options'].get('glossary_name')
+    if j['status']=='terminé' and regloss and (ROOT/'jobs'/(jid+Path(j['name']).suffix.lower())).is_file() and st.button(f'Retraduire avec le glossaire « {regloss} » à jour',key='g'+jid):
+     queue().again(jid,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun(scope='fragment')
     pairs=ROOT/'jobs'/(jid+'.pairs.json')
     if j['status']=='terminé' and pairs.is_file() and st.toggle('Aperçu bilingue',key='b'+jid):
      data=json.loads(pairs.read_text());q=st.text_input('Rechercher',key='q'+jid)

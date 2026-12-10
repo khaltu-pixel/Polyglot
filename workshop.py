@@ -3,7 +3,7 @@ import io, re, zipfile, shutil, subprocess, tempfile, os, copy, json, threading,
 from collections import Counter
 from pathlib import Path
 from lxml import etree
-from core import process, translate_tree, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local
+from core import process, translate_tree, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
@@ -194,9 +194,29 @@ def transform(data,ext,fn,dst,ocr=False,stats=None):
  if ext=='md':return md_translate(data.decode('utf-8-sig'),fn,stats).encode(),'.md'
  return process(data,'.'+ext,fn,dst,ocr,stats)
 
+def benchmark_sample(data,ext,limit=48):
+ """Texts spread over the whole document, for the automatic CPU calibration."""
+ segments=[]
+ def collect(t):
+  for line in t.splitlines():
+   if len(line.strip())>=12 and any(c.isalpha() for c in line):segments.append(line.strip())
+  return t
+ transform(data,ext,collect,'eng_Latn',False)
+ unique=list(dict.fromkeys(segments))
+ if not unique:raise ValueError('Aucun texte disponible pour le benchmark.')
+ if len(unique)<=limit:return unique
+ return [unique[round(i*(len(unique)-1)/(limit-1))] for i in range(limit)]
+
 def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None):
  """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
  report=report if report is not None else new_report()
+ ext=ext.lower().lstrip('.')
+ engine.pdf_notices=[]
+ if ext=='pdf':
+  # OCR once: the extracted text (with markers for unreadable pages) is then handled as TXT.
+  text,notices=pdf_document(data,ocr,src)
+  engine.pdf_notices=report['pdf']=notices
+  data,ext=text.encode(),'txt'
  segments=[];seen=set()
  def collect(t):
   if t not in seen:seen.add(t);segments.append(t)
@@ -205,7 +225,43 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
  outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
  table=dict(zip(segments,outs))
  if 'pairs' in report:report['pairs']=list(zip(segments,outs))     # bilingual preview
+ report['terminologie']=terminology(segments,outs,src,getattr(engine,'glossary',None),dst)
  return transform(data,ext,table.__getitem__,dst,ocr,report['stats'])
+
+_CAPITALISED_NOUNS={'deu','ltz'}         # every noun is capitalised: names cannot be told apart
+def terminology(sources,targets,src,glossary=None,dst=None):
+ """Consistency report over the whole document.
+ - every glossary term found: occurrences, and how many translations contain the imposed term;
+ - name candidates (capitalised words never written in lower case, seen at least twice, not only at
+   the start of a sentence): occurrences and how often they were kept unchanged in the translation.
+ Nothing is changed here: the list helps the user complete the glossary."""
+ from core import glossary_rules,term_present,glossary_hits,lower_words
+ rows=[]
+ pairs=[(s,t) for s,t in zip(sources,targets) if s and t]
+ for r in glossary_rules(glossary,src,dst or src,lower_words(sources)):
+  n=ok=0
+  for s,t in pairs:
+   if any(glossary_hits(r,x) for _,x in split_sentences(s)[0]):
+    n+=1;ok+=bool(r['rx'].search(t)) if r['keep'] else term_present(t,r['target'])
+  if n:rows.append({'terme':r['term'],'traduction imposée':'(inchangé)' if r['keep'] else r['target'],'origine':'glossaire','segments':n,'respecté':ok})
+ if src[:3] in _CAPITALISED_NOUNS:return rows
+ known={r['terme'] for r in rows};text=' '.join(sources)
+ lower=set(w for w in re.findall(r'\b[^\W\d_]+\b',text) if w[:1].islower())
+ inside=Counter();total=Counter()
+ for s in sources:
+  for _,sent in split_sentences(PROTECTED.sub(' ',s))[0]:
+   for k,m in enumerate(re.finditer(r'\b[^\W\d_][^\W\d_\'’-]*\b',sent)):
+    w=m.group()
+    if not w[:1].isupper() or w.lower() in lower or len(w)<3 or w.isupper():continue
+    total[w]+=1
+    if k:inside[w]+=1
+ for w,n in total.most_common():
+  if n<2 or not inside[w] or w in known:continue
+  kept=sum(1 for s,t in pairs if re.search(r'\b'+re.escape(w)+r'\b',s) and re.search(r'\b'+re.escape(w)+r'\b',t))
+  seg=sum(1 for s,_ in pairs if re.search(r'\b'+re.escape(w)+r'\b',s))
+  rows.append({'terme':w,'traduction imposée':'','origine':'nom propre probable','segments':seg,'respecté':kept})
+  if len(rows)>=200:break
+ return rows
 
 def calibre():
  for p in [shutil.which('ebook-convert'),'/Applications/calibre.app/Contents/MacOS/ebook-convert',os.path.join(os.environ.get('ProgramFiles','C:/Program Files'),'Calibre2','ebook-convert.exe')]:
@@ -271,6 +327,11 @@ class Queue:
   with self.lock:
    j=self.jobs[jid]
    if j['status'] in ('en pause','interrompu','erreur','annulé'):j['status']='en attente';j['error']='';self._save(j);self.wake.set()
+ def again(self,jid,**changes):
+  """New job on the same source file (e.g. with an updated glossary). Unchanged sentences come from the cache."""
+  with self.lock:j=dict(self.jobs[jid])
+  data=(self.dir/(jid+Path(j['name']).suffix.lower())).read_bytes()
+  return self.add(j['name'],data,dict(j['options'],**changes))
  def remove(self,jid):
   with self.lock:
    j=self.jobs.get(jid)
@@ -287,14 +348,17 @@ class Queue:
    if not job:self.wake.wait(2);self.wake.clear();continue
    self._run(job)
  def _run(self,job):
-  o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[]
+  o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[];engine=None
   src_file=self.dir/(jid+Path(job['name']).suffix.lower())
   def progress(done,total):
    with self.lock:job['done']=done;job['total']=total;job['elapsed']=base+time.monotonic()-start
   def stop():return jid in self.live
   try:
-   engine=self.engine_factory(o['kind'],o['threads'],tuple(o['pair']))
-   out,ext=translate_document(src_file.read_bytes(),Path(job['name']).suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop)
+   data=src_file.read_bytes();suffix=Path(job['name']).suffix
+   engine=self.engine_factory(o,lambda:benchmark_sample(data,suffix,24))
+   engine.glossary=o.get('glossary') or []
+   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop)
+   finally:engine.glossary=[]
    if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
    while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1
@@ -306,5 +370,5 @@ class Queue:
   with self.lock:
    self.live.pop(jid,None)
    job['status']=status;job['elapsed']=base+time.monotonic()-start
-   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500]}
+   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'pdf':report.get('pdf',[]),'performance':dict(getattr(engine,'stats',{}) or {}) if engine else {}}
    self._save(job)

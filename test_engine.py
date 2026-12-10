@@ -62,3 +62,71 @@ class Tests(unittest.TestCase):
    e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Limited();e.kind='opus'
    sample='HALLO WELT '*80
    self.assertEqual(e.translate_many([sample],*e.codes),[sample.lower()])
+
+ def test_empty_output_continues_and_never_caches_untranslated_text(self):
+  class Empty:
+   def translate_batch(self,tokens,**kw):
+    return [SimpleNamespace(hypotheses=[(['</s>'] if ''.join(t) in ('FAIL','42','RESCUE') else list(''.join(t).lower())+['</s>'])]) for t in tokens]
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Empty();e.kind='opus'
+   e.fallback=lambda t,s,d:'sauvé' if t=='RESCUE' else ''
+   progress=[]
+   self.assertEqual(e.translate_many(['HALL','FAIL','42','RESCUE','WELT'],*e.codes,progress=lambda a,b:progress.append((a,b))),['hall','FAIL','42','sauvé','welt'])
+   self.assertEqual(e.untranslated,['FAIL']);self.assertEqual(e.recovered,['RESCUE']);self.assertEqual(progress[-1],(5,5))
+   e.fallback=lambda t,s,d:'corrigé'
+   self.assertEqual(e.translate_many(['FAIL'],*e.codes),['corrigé'])
+   self.assertEqual(e.untranslated,[])
+
+ def test_protected_literals_and_safe_cleanup(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
+   source='Text AbC+DeF und ISO-9001 sowie test@example.org und https://example.org/a. Soft\u00adhyphen.'
+   out=e.translate_many([source],*e.codes)[0]
+   self.assertEqual(out,'TEXT AbC+DeF UND ISO-9001 SOWIE test@example.org UND https://example.org/a. SOFTHYPHEN.')
+   self.assertTrue(all('AbC+DeF' not in ''.join(t) for batch in e.tr.calls for t in batch))
+
+ def test_omission_recovery_splits_only_problematic_segments(self):
+  class Short(Translator):
+   def translate_batch(self,tokens,**kw):
+    results=super().translate_batch(tokens,**kw)
+    for i,t in enumerate(tokens):
+     if len(t)>75:results[i].hypotheses=[['fra_Latn','x']]
+    return results
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Short()
+   source='a long sentence with many words repeated here. another long sentence with important information.'
+   self.assertEqual(e.translate_many([source],*e.codes),[source.upper()])
+   self.assertEqual(e.untranslated,[])
+
+ def test_parallel_batch_budget_and_cache_stats(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator();e.workers=2
+   texts=['example '+str(i) for i in range(150)]
+   self.assertEqual(e.translate_many(texts,*e.codes),[s.upper() for s in texts])
+   self.assertEqual(e.stats['model_segments'],150)
+   self.assertEqual(e.stats['inference_calls'],2)
+   self.assertEqual(e.translate_many(texts,*e.codes),[s.upper() for s in texts])
+   self.assertEqual(e.stats['cache_hits'],150)
+   self.assertEqual(e.stats['inference_calls'],0)
+
+ def test_document_sample_covers_whole_document(self):
+  from workshop import benchmark_sample
+  data='\n'.join('Paragraph number '+str(i) for i in range(200)).encode()
+  sample=benchmark_sample(data,'.txt',48)
+  self.assertEqual(len(sample),48)
+  self.assertEqual(sample[0],'Paragraph number 0')
+  self.assertEqual(sample[-1],'Paragraph number 199')
+
+ def test_automatic_profile_persistence_and_quality(self):
+  from core import automatic_profile
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'profile.json';calls=[]
+   def measure(parallel,samples):
+    calls.append(parallel)
+    return (1,1) if parallel else (2,0)
+   self.assertFalse(automatic_profile(path,'test',['sample']*24,measure,2))
+   self.assertEqual(calls,[False,True])
+   self.assertFalse(automatic_profile(path,'test',lambda: self.fail('unexpected extraction'),measure,2))
+   self.assertEqual(calls,[False,True])
+   self.assertTrue(automatic_profile(path,'small',['sample'],measure,2))
+   self.assertFalse(automatic_profile(path,'single',['sample']*24,measure,1))

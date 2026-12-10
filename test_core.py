@@ -28,4 +28,45 @@ class Tests(unittest.TestCase):
    with self.assertRaises(ValueError):list(pdf_text(d.tobytes()))
  def test_invalid_epub(self):
   with self.assertRaises(zipfile.BadZipFile):epub(b'bad',str.upper,'fra_Latn')
+ def test_pdf_mixed_blank_and_nonextractable(self):
+  from core import pdf_pages
+  from workshop import translate_document
+  class Fake:
+   def translate_many(self,texts,*args,**kw):return [t.upper() for t in texts]
+  with fitz.open() as d:
+   d.new_page()
+   d.new_page().draw_rect(fitz.Rect(20,20,400,400),fill=(0,0,0))
+   d.new_page().insert_text((50,50),'Hallo')
+   raw=d.tobytes()
+  pages,notices=pdf_pages(raw)
+  self.assertEqual(pages,[(1,''),(2,''),(3,'Hallo')])
+  self.assertEqual([n['status'] for n in notices],['blank','unread'])
+  e=Fake()
+  out,ext=translate_document(raw,'.pdf',e,'deu_Latn','fra_Latn',1,lambda a,b:None)
+  self.assertIn('PAGE 2',out.decode());self.assertIn('HALLO',out.decode())
+  self.assertEqual(e.pdf_notices,notices)
+ def test_pdf_scanned_only(self):
+  with fitz.open() as d:
+   d.new_page().draw_rect(fitz.Rect(20,20,400,400),fill=(0,0,0))
+   with self.assertRaisesRegex(ValueError,'OCR'):list(pdf_text(d.tobytes()))
+ def test_pdf_native_ocr_without_tesseract(self):
+  from unittest.mock import patch
+  from core import pdf_pages
+  with fitz.open() as d:
+   d.new_page().draw_rect(fitz.Rect(20,20,400,400),fill=(0,0,0))
+   d.new_page().insert_text((50,50),'Original')
+   raw=d.tobytes()
+  with patch('core.vision_available',return_value=True), patch('core.ocr_executable',return_value=None), patch('core.vision_ocr',return_value='Scan erkannt') as ocr:
+   pages,notices=pdf_pages(raw,True,'deu_Latn')
+  self.assertEqual(pages,[(1,'Scan erkannt'),(2,'Original')])
+  self.assertEqual(notices,[])
+  self.assertEqual(ocr.call_count,1)
+  self.assertEqual(ocr.call_args.args[1],'deu_Latn')
+ def test_vision_adapter(self):
+  from unittest.mock import patch
+  from types import SimpleNamespace
+  from core import vision_ocr
+  with patch('core.subprocess.run',return_value=SimpleNamespace(stdout=b'["Hallo","Welt"]')) as run:
+   self.assertEqual(vision_ocr(b'PNG','deu_Latn'),'Hallo\nWelt')
+   self.assertEqual(run.call_args.args[0][-1],'de')
 if __name__=='__main__':unittest.main()
