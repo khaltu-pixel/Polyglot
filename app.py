@@ -111,7 +111,7 @@ else:
     active.fallback=None;backup.clear()
    unresolved=getattr(active,'untranslated',[])
    recovered=getattr(active,'recovered',[])
-   st.session_state['translation_report']={'non_traduits':unresolved,'secours_nllb':recovered}
+   st.session_state['translation_report']={'non_traduits':unresolved,'secours_nllb':recovered,'alertes_qualite':getattr(active,'quality_warnings',[])}
    if target in CONVERT_OUTPUT and target!=ext.lstrip('.'):
     status.info('Conversion du résultat…');out=convert(out,ext,target);ext='.'+target
    st.session_state['result']=(out,Path(f.name).stem+'_'+dst+ext);bar.progress(1.,text='Terminé');status.success('Document prêt') if not unresolved else status.warning(f'Document prêt avec {len(unresolved)} passage(s) conservé(s) en langue originale. Rapport disponible.')

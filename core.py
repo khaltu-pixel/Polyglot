@@ -77,8 +77,23 @@ def process(data,ext,fn,dst,ocr=False):
  if ext=='.txt':return '\n'.join(fn(t) if t.strip() else t for t in data.decode('utf-8-sig').split('\n')).encode(),'.txt'
  raise ValueError('Format non pris en charge')
 
+# Literal identifiers, URLs, email addresses and symbolic expressions are never
+# sent to the model. Preserve case, punctuation and order exactly.
+PROTECTED = re.compile(r'https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<![\w+])[A-Za-zÀ-ÖØ-öø-ÿ]{2,}(?:\+[A-Za-zÀ-ÖØ-öø-ÿ]{2,})+(?![\w+])|\b[A-Z]{1,6}[-_]\d+[A-Za-z0-9_-]*\b|\b(?:ISBN|DOI)\s*[: ]\s*[\w./-]+',re.UNICODE)
+
+def clean_source(s):
+ # Only unambiguous soft hyphens and explicit line-wrap hyphenation.
+ return re.sub(r'(?<=\w)\u00ad\s*(?=\w)', '', s)
+
+def suspicious(source,target,src,dst):
+ a=sum(c.isalpha() for c in source); b=sum(c.isalpha() for c in target)
+ if not target.strip():return 'vide'
+ if a>=45 and b<a*.38 and dst.split('_')[-1]==src.split('_')[-1]:return 'omission probable'
+ if a>=65 and source.strip()==target.strip():return 'texte inchangé'
+ return None
+
 def _translate_many(self,texts,src,dst,beam,progress):
- self.untranslated=[]; self.recovered=[]
+ self.untranslated=[]; self.recovered=[]; self.quality_warnings=[]
  if src==dst:
   progress(len(texts),len(texts));return list(texts)
  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
@@ -88,10 +103,11 @@ def _translate_many(self,texts,src,dst,beam,progress):
  outputs=[None]*len(texts); done=0
  failed=set()
  def key(s):
-  return hashlib.sha256(json.dumps(['v2' if kind=='nllb' else 'opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
+  return hashlib.sha256(json.dumps(['qa-v3-nllb' if kind=='nllb' else 'qa-v3-opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
  def bisect(s):
   mid=len(s)//2
-  cut=max(s.rfind(' ',0,mid),s.rfind('\n',0,mid))
+  boundaries=[m.end() for m in re.finditer(r'[.!?。！？]\s+',s) if len(s)*.2<m.end()<len(s)*.8]
+  cut=min(boundaries,key=lambda n:abs(n-mid)) if boundaries else max(s.rfind(' ',0,mid),s.rfind('\n',0,mid))
   cut=cut if cut>0 and s[:cut].strip() and s[cut:].strip() else mid
   if cut<=0 or not s[:cut].strip() or not s[cut:].strip():
    raise ValueError('Segment impossible à découper sans perte. Essayez NLLB.')
@@ -101,6 +117,13 @@ def _translate_many(self,texts,src,dst,beam,progress):
   if len(ids)<=(240 if kind=='opus' else 400):return [(s,ids)]
   a,b=bisect(s)
   return split(a)+split(b)
+ def protected_parts(s):
+  pos=0; result=[]
+  for m in PROTECTED.finditer(s):
+   if m.start()>pos:result.extend(split(s[pos:m.start()]))
+   result.append((m.group(),None));pos=m.end()
+  if pos<len(s):result.extend(split(s[pos:]))
+  return result
  def infer(tokens):
   opts={'target_prefix':[[dst]]*len(tokens)} if kind=='nllb' else {'return_end_token':True,'max_input_length':480}
   return self.tr.translate_batch(tokens,beam_size=beam,max_decoding_length=480 if kind=='opus' else 768,max_batch_size=2048,batch_type='tokens',**opts)
@@ -112,6 +135,8 @@ def _translate_many(self,texts,src,dst,beam,progress):
   if kind=='nllb' and h and h[0]==dst:h=h[1:]
   out=self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
   if not out:raise ValueError('Traduction vide')
+  reason=suspicious(piece,out,src,dst)
+  if reason:raise ValueError(reason)
   return re.match(r'^\s*',piece).group()+out+re.search(r'\s*$',piece).group()
  def retry(piece):
   try:
@@ -128,14 +153,21 @@ def _translate_many(self,texts,src,dst,beam,progress):
    result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))])[0]
    return render(piece,result.hypotheses[0]),True
   except (RuntimeError,ValueError):
+   # Retry shorter clauses only for anomalous output, not every paragraph.
+   if len(piece)>70:
+    try:
+     a,b=bisect(piece)
+     return retry(a)+retry(b),True
+    except (RuntimeError,ValueError):pass
    fallback=getattr(self,'fallback',None)
    if fallback is not None:
     try:
      out=fallback(piece,src,dst)
-     if out.strip():
+     if out.strip() and not suspicious(piece,out,src,dst):
       self.recovered.append(piece)
       return out,False
     except Exception:pass
+  self.quality_warnings.append({'source':piece,'reason':'Traduction vide, incomplète ou inchangée après récupération'})
   self.untranslated.append(piece)
   return piece,False
  with sqlite3.connect(self.cache,timeout=30) as db:
@@ -148,9 +180,10 @@ def _translate_many(self,texts,src,dst,beam,progress):
     if hit:outputs[start+i]=hit[0];done+=1;continue
     if k not in parts:
      items=[]
-     for piece,ids in split(s):
+     for piece,ids in protected_parts(clean_source(s)):
       pk=key(piece);items.append(pk)
       if pk in values or pk in pending:continue
+      if ids is None or not any(c.isalpha() for c in piece):values[pk]=piece;continue
       hit=db.execute('select v from translations where k=?',(pk,)).fetchone()
       if hit:values[pk]=hit[0]
       else:pending[pk]=(piece,self.tok.convert_ids_to_tokens(ids))
@@ -175,7 +208,7 @@ def _translate_many(self,texts,src,dst,beam,progress):
      try:
       values[k]=retry(piece) if results is None else render(piece,results[i].hypotheses[0])
      except (ValueError,RuntimeError) as ex:
-      if not any(word in str(ex).lower() for word in ('vide','découper','position')):raise
+      if not any(word in str(ex).lower() for word in ('vide','découper','position','omission','inchangé')):raise
       values[k],cacheable=recover(piece)
       if not cacheable:failed.add(k)
     db.executemany('insert or replace into translations values (?,?)',[(k,values[k]) for k in batch if k not in failed]);db.commit()

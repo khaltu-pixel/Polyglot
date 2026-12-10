@@ -76,3 +76,24 @@ class Tests(unittest.TestCase):
    e.fallback=lambda t,s,d:'corrigé'
    self.assertEqual(e.translate_many(['FAIL'],*e.codes),['corrigé'])
    self.assertEqual(e.untranslated,[])
+
+ def test_protected_literals_and_safe_cleanup(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
+   source='Text AbC+DeF und ISO-9001 sowie test@example.org und https://example.org/a. Soft\u00adhyphen.'
+   out=e.translate_many([source],*e.codes)[0]
+   self.assertEqual(out,'TEXT AbC+DeF UND ISO-9001 SOWIE test@example.org UND https://example.org/a. SOFTHYPHEN.')
+   self.assertTrue(all('AbC+DeF' not in ''.join(t) for batch in e.tr.calls for t in batch))
+
+ def test_omission_recovery_splits_only_problematic_segments(self):
+  class Short(Translator):
+   def translate_batch(self,tokens,**kw):
+    results=super().translate_batch(tokens,**kw)
+    for i,t in enumerate(tokens):
+     if len(t)>75:results[i].hypotheses=[['fra_Latn','x']]
+    return results
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Short()
+   source='a long sentence with many words repeated here. another long sentence with important information.'
+   self.assertEqual(e.translate_many([source],*e.codes),[source.upper()])
+   self.assertEqual(e.untranslated,[])
