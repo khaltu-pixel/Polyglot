@@ -1,0 +1,14 @@
+{
+  "version": "0.8.0",
+  "commit": "29afdde5565fcc404f9ce863b81143393869c8f0",
+  "files": {
+    "app.py": "d1247089c16ba395adcdf5f09ee8e32b48f87fa7f153963e56d2d4dbe3fba01a",
+    "core.py": "c54ffe29549edb04c5b2a64382423055f6c9515b226ae8954fae73baaba72b8f",
+    "workshop.py": "a654e80321eaa889367e93026d82bec6e5600d305ccdc936956a36333c711f7b",
+    "setup_model.py": "25c9b6dce5ea4025a271f4a280b65fc84a44279f785b0a20cb40e8ff0faf61b7",
+    "updater.py": "04706fce1056c98ad2fa34bc5b39540151cc4c2328a7136a7eab167a16759bdd",
+    "assets/style.css": "d39cbe42382adeac0c3e6b1f52d1fe3f98dd89fc0c8677c1791025fb0d82aa82",
+    "assets/sky.jpg": "69eae46cf45b481aa322bfa058523bbccc1786cfab74ab26de6d8baad65929b9",
+    "README.txt": "81deb97d4c63c8a46ca45d441272d95c6d877508a168060fafb4607ac79fa51b"
+  }
+}
