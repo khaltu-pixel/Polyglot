@@ -5,10 +5,20 @@ test_encrypted (test_core.Tests.test_encrypted) ... ok
 test_epub (test_core.Tests.test_epub) ... ok
 test_invalid_epub (test_core.Tests.test_invalid_epub) ... ok
 test_pdf (test_core.Tests.test_pdf) ... ok
+test_pdf_mixed_blank_and_nonextractable (test_core.Tests.test_pdf_mixed_blank_and_nonextractable) ... ok
+test_pdf_native_ocr_without_tesseract (test_core.Tests.test_pdf_native_ocr_without_tesseract) ... ok
+test_pdf_scanned_only (test_core.Tests.test_pdf_scanned_only) ... ok
 test_txt (test_core.Tests.test_txt) ... ok
 test_unicode (test_core.Tests.test_unicode) ... ok
+test_vision_adapter (test_core.Tests.test_vision_adapter) ... ok
+test_automatic_profile_persistence_and_quality (test_engine.Tests.test_automatic_profile_persistence_and_quality) ... ok
 test_batches_cache_order_and_long_segments (test_engine.Tests.test_batches_cache_order_and_long_segments) ... ok
+test_document_sample_covers_whole_document (test_engine.Tests.test_document_sample_covers_whole_document) ... ok
+test_empty_output_continues_and_never_caches_untranslated_text (test_engine.Tests.test_empty_output_continues_and_never_caches_untranslated_text) ... ok
+test_omission_recovery_splits_only_problematic_segments (test_engine.Tests.test_omission_recovery_splits_only_problematic_segments) ... ok
 test_opus_decoder_limit_and_recovery (test_engine.Tests.test_opus_decoder_limit_and_recovery) ... ok
+test_parallel_batch_budget_and_cache_stats (test_engine.Tests.test_parallel_batch_budget_and_cache_stats) ... ok
+test_protected_literals_and_safe_cleanup (test_engine.Tests.test_protected_literals_and_safe_cleanup) ... ok
 test_specialized_routing_and_cache_isolation (test_engine.Tests.test_specialized_routing_and_cache_isolation) ... ok
 test_html (test_workshop.Tests.test_html) ... ok
 test_identity (test_workshop.Tests.test_identity) ... ok
@@ -33,6 +43,26 @@ test_measured_choice (test_quality.Selection.test_measured_choice) ... ok
 test_lossless_and_abbreviations (test_quality.Sentences.test_lossless_and_abbreviations) ... ok
 test_passthrough (test_quality.Sentences.test_passthrough) ... ok
 test_plain_text_lines (test_quality.Sentences.test_plain_text_lines) ... ok
+test_ambiguous_capitalised_term_at_sentence_start (test_glossary.Enforcement.test_ambiguous_capitalised_term_at_sentence_start) ... ok
+test_cache_depends_on_glossary (test_glossary.Enforcement.test_cache_depends_on_glossary) ... ok
+test_french_elision_before_inserted_term (test_glossary.Enforcement.test_french_elision_before_inserted_term) ... ok
+test_imposed_term_reapplied (test_glossary.Enforcement.test_imposed_term_reapplied) ... ok
+test_keep_term_never_sent_and_restored (test_glossary.Enforcement.test_keep_term_never_sent_and_restored) ... ok
+test_letter_sequences_and_lost_codes (test_glossary.Enforcement.test_letter_sequences_and_lost_codes) ... ok
+test_pdf_page_marker_copied (test_glossary.Enforcement.test_pdf_page_marker_copied) ... ok
+test_placeholder_when_rewriting_fails_and_report_when_impossible (test_glossary.Enforcement.test_placeholder_when_rewriting_fails_and_report_when_impossible) ... ok
+test_case_inflection_scope (test_glossary.Rules.test_case_inflection_scope) ... ok
+test_csv_roundtrip (test_glossary.Rules.test_csv_roundtrip) ... ok
+test_term_present (test_glossary.Rules.test_term_present) ... ok
+test_report (test_glossary.Terminology.test_report) ... ok
 test_integrity_and_paths (test_updater.Updater.test_integrity_and_paths) ... ok
 test_new_files_and_local_data_kept (test_updater.Updater.test_new_files_and_local_data_kept) ... ok
-The real 1.0.1 updater must accept the files listed in update-manifest.json. ... ok
+The real 1.0.1 and 1.1.1 updaters must accept the files listed in update-manifest.json. ... ok
+Ran 60 tests in 0.382s
+OK
+
+Vrais modèles (CT2_FORCE_CPU_ISA=AVX2, 2 cœurs) :
+test_nllb (test_integration.Real.test_nllb) ... None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+test_opus (test_integration.Real.test_opus) ... /home/user/polyglot/.venv/lib/python3.11/site-packages/transformers/models/marian/tokenization_marian.py:175: UserWarning: Recommended: pip install sacremoses.
+Ran 2 tests in 202.808s
+OK
