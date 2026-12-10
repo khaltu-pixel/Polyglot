@@ -1,0 +1,14 @@
+test_bad_format (test_core.Tests.test_bad_format) ... ok
+test_blank_pdf (test_core.Tests.test_blank_pdf) ... ok
+test_bom (test_core.Tests.test_bom) ... ok
+test_encrypted (test_core.Tests.test_encrypted) ... ok
+test_epub (test_core.Tests.test_epub) ... ok
+test_invalid_epub (test_core.Tests.test_invalid_epub) ... ok
+test_pdf (test_core.Tests.test_pdf) ... ok
+test_txt (test_core.Tests.test_txt) ... ok
+test_unicode (test_core.Tests.test_unicode) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.011s
+
+OK

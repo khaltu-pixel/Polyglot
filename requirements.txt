@@ -1,0 +1,7 @@
+ctranslate2>=4.6,<5
+transformers==4.48.3
+sentencepiece==0.2.0
+huggingface_hub==0.28.1
+pymupdf==1.25.3
+lxml==5.3.1
+streamlit==1.42.2

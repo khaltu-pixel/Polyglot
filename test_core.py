@@ -1,0 +1,31 @@
+import unittest,io,zipfile,fitz
+from core import process,epub,pdf_text
+from lxml import etree
+class Tests(unittest.TestCase):
+ def test_txt(self):self.assertEqual(process(b'abc\n\ndef','.txt',str.upper,'fra_Latn'),(b'ABC\n\nDEF','.txt'))
+ def test_unicode(self):self.assertEqual(process('é 日本語'.encode(),'.txt',lambda x:x,'fra_Latn')[0].decode(),'é 日本語')
+ def test_bom(self):self.assertEqual(process(b'\xef\xbb\xbfabc','.txt',str.upper,'fra_Latn')[0],b'ABC')
+ def test_bad_format(self):
+  with self.assertRaises(ValueError):process(b'', '.doc',str.upper,'fra_Latn')
+ def book(self,encrypted=False):
+  b=io.BytesIO()
+  with zipfile.ZipFile(b,'w') as z:
+   z.writestr('mimetype','application/epub+zip');z.writestr('a.xhtml','<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hallo <b>Welt</b> heute</p><code>x</code><img src="a.png"/></body></html>');z.writestr('a.png',b'IMAGE');z.writestr('a.opf','<package><metadata><language>de</language><title>Hallo</title></metadata></package>')
+   if encrypted:z.writestr('META-INF/encryption.xml','x')
+  return b.getvalue()
+ def test_epub(self):
+  with zipfile.ZipFile(io.BytesIO(epub(self.book(),str.upper,'fra_Latn'))) as z:
+   self.assertEqual(z.read('a.png'),b'IMAGE');self.assertEqual(z.namelist()[0],'mimetype');r=etree.fromstring(z.read('a.xhtml'));self.assertIn('HALLO WELT HEUTE',''.join(r.itertext()));self.assertIn('x',''.join(r.itertext()));self.assertIn(b'fra',z.read('a.opf'))
+ def test_encrypted(self):
+  with self.assertRaises(ValueError):epub(self.book(True),str.upper,'fra_Latn')
+ def test_pdf(self):
+  with fitz.open() as d:
+   for s in ['Hallo','Welt']:d.new_page().insert_text((50,50),s)
+   self.assertEqual(list(pdf_text(d.tobytes())),['Hallo','Welt'])
+ def test_blank_pdf(self):
+  with fitz.open() as d:
+   d.new_page()
+   with self.assertRaises(ValueError):list(pdf_text(d.tobytes()))
+ def test_invalid_epub(self):
+  with self.assertRaises(zipfile.BadZipFile):epub(b'bad',str.upper,'fra_Latn')
+if __name__=='__main__':unittest.main()
