@@ -1,3 +1,8 @@
+test_epub (test_bilingual.Bilingual.test_epub) ... ok
+test_html (test_bilingual.Bilingual.test_html) ... ok
+test_scores_reported_and_cached (test_bilingual.Confidence.test_scores_reported_and_cached) ... ok
+test_dehyphenate (test_bilingual.Literals.test_dehyphenate) ... ok
+test_url_punctuation (test_bilingual.Literals.test_url_punctuation) ... ok
 test_bad_format (test_core.Tests.test_bad_format) ... ok
 test_blank_pdf (test_core.Tests.test_blank_pdf) ... ok
 test_bom (test_core.Tests.test_bom) ... ok
@@ -11,6 +16,7 @@ test_pdf_scanned_only (test_core.Tests.test_pdf_scanned_only) ... ok
 test_txt (test_core.Tests.test_txt) ... ok
 test_unicode (test_core.Tests.test_unicode) ... ok
 test_vision_adapter (test_core.Tests.test_vision_adapter) ... ok
+test_every_chunk_size_returns_every_text (test_engine.Chunks.test_every_chunk_size_returns_every_text) ... ok
 test_automatic_profile_persistence_and_quality (test_engine.Tests.test_automatic_profile_persistence_and_quality) ... ok
 test_batches_cache_order_and_long_segments (test_engine.Tests.test_batches_cache_order_and_long_segments) ... ok
 test_document_sample_covers_whole_document (test_engine.Tests.test_document_sample_covers_whole_document) ... ok
@@ -20,6 +26,7 @@ test_opus_decoder_limit_and_recovery (test_engine.Tests.test_opus_decoder_limit_
 test_parallel_batch_budget_and_cache_stats (test_engine.Tests.test_parallel_batch_budget_and_cache_stats) ... ok
 test_protected_literals_and_safe_cleanup (test_engine.Tests.test_protected_literals_and_safe_cleanup) ... ok
 test_specialized_routing_and_cache_isolation (test_engine.Tests.test_specialized_routing_and_cache_isolation) ... ok
+test_latin_pairs_only_and_fallback (test_engine.VocabularyMap.test_latin_pairs_only_and_fallback) ... ok
 test_html (test_workshop.Tests.test_html) ... ok
 test_identity (test_workshop.Tests.test_identity) ... ok
 test_md (test_workshop.Tests.test_md) ... ok
@@ -57,12 +64,16 @@ test_term_present (test_glossary.Rules.test_term_present) ... ok
 test_report (test_glossary.Terminology.test_report) ... ok
 test_integrity_and_paths (test_updater.Updater.test_integrity_and_paths) ... ok
 test_new_files_and_local_data_kept (test_updater.Updater.test_new_files_and_local_data_kept) ... ok
-The real 1.0.1 and 1.1.1 updaters must accept the files listed in update-manifest.json. ... ok
-Ran 60 tests in 0.382s
+test_release_installs_with_the_published_updaters (test_updater.Updater.test_release_installs_with_the_published_updaters)
+The real 1.0.1, 1.1.1 and 1.2.0 updaters must accept the files listed in update-manifest.json. ... ok
+Ran 67 tests in 0.747s
 OK
 
 Vrais modèles (CT2_FORCE_CPU_ISA=AVX2, 2 cœurs) :
 test_nllb (test_integration.Real.test_nllb) ... None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+ok
 test_opus (test_integration.Real.test_opus) ... /home/user/polyglot/.venv/lib/python3.11/site-packages/transformers/models/marian/tokenization_marian.py:175: UserWarning: Recommended: pip install sacremoses.
-Ran 2 tests in 202.808s
+  warnings.warn("Recommended: pip install sacremoses.")
+ok
+Ran 2 tests in 132.564s
 OK
