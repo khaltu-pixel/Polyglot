@@ -97,3 +97,22 @@ class Tests(unittest.TestCase):
    source='a long sentence with many words repeated here. another long sentence with important information.'
    self.assertEqual(e.translate_many([source],*e.codes),[source.upper()])
    self.assertEqual(e.untranslated,[])
+
+ def test_parallel_batch_budget_and_cache_stats(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator();e.workers=2
+   texts=['example '+str(i) for i in range(150)]
+   self.assertEqual(e.translate_many(texts,*e.codes),[s.upper() for s in texts])
+   self.assertEqual(e.stats['model_segments'],150)
+   self.assertEqual(e.stats['inference_calls'],2)
+   self.assertEqual(e.translate_many(texts,*e.codes),[s.upper() for s in texts])
+   self.assertEqual(e.stats['cache_hits'],150)
+   self.assertEqual(e.stats['inference_calls'],0)
+
+ def test_document_sample_covers_whole_document(self):
+  from workshop import benchmark_sample
+  data='\n'.join('Paragraph number '+str(i) for i in range(200)).encode()
+  sample=benchmark_sample(data,'.txt',48)
+  self.assertEqual(len(sample),48)
+  self.assertEqual(sample[0],'Paragraph number 0')
+  self.assertEqual(sample[-1],'Paragraph number 199')

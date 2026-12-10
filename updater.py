@@ -2,7 +2,7 @@
 import hashlib,json,os,re,shutil,tempfile,urllib.request
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-VERSION='1.0.5'
+VERSION='1.1.0'
 BASE='https://raw.githubusercontent.com/khaltu-pixel/Polyglot/'
 ALLOWED={'app.py','core.py','workshop.py','setup_model.py','updater.py','assets/style.css','assets/sky.jpg','README.txt'}
 def get(path,ref='main'):

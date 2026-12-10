@@ -20,7 +20,7 @@ def languages(model):
  tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
  return sorted(x for x in tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
 class Engine:
- def __init__(self,model,cache,kind="nllb",threads=None):
+ def __init__(self,model,cache,kind="nllb",threads=None,parallel=True):
   import ctranslate2
   from transformers import AutoTokenizer
   self.kind=kind
@@ -32,7 +32,9 @@ class Engine:
    self.tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
    self.codes=sorted(x for x in self.tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
   self.threads=threads or min(8,physical_cores())
-  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.threads)
+  self.workers=min(2,self.threads) if parallel and self.threads%2==0 else 1
+  self.intra_threads=self.threads//self.workers
+  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.intra_threads,inter_threads=self.workers)
   self.cache=cache
   self.lock=threading.RLock()
  def translate(self,text,src,dst,beam=4):
@@ -196,6 +198,7 @@ def suspicious(source,target,src,dst):
 
 def _translate_many(self,texts,src,dst,beam,progress):
  self.untranslated=[]; self.recovered=[]; self.quality_warnings=[]
+ self.stats={"inference_calls":0,"model_segments":0,"cache_hits":0,"inference_seconds":0.0,"retries":0}
  if src==dst:
   progress(len(texts),len(texts));return list(texts)
  if src not in self.codes or dst not in self.codes:raise ValueError('Langue non disponible')
@@ -204,6 +207,8 @@ def _translate_many(self,texts,src,dst,beam,progress):
  if kind=="nllb":self.tok.src_lang=src
  outputs=[None]*len(texts); done=0
  failed=set()
+ from functools import lru_cache
+ @lru_cache(maxsize=8192)
  def key(s):
   return hashlib.sha256(json.dumps(['qa-v3-nllb' if kind=='nllb' else 'qa-v3-opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
  def bisect(s):
@@ -226,9 +231,12 @@ def _translate_many(self,texts,src,dst,beam,progress):
    result.append((m.group(),None));pos=m.end()
   if pos<len(s):result.extend(split(s[pos:]))
   return result
- def infer(tokens):
+ def infer(tokens,retry_beam=None):
   opts={'target_prefix':[[dst]]*len(tokens)} if kind=='nllb' else {'return_end_token':True,'max_input_length':480}
-  return self.tr.translate_batch(tokens,beam_size=beam,max_decoding_length=480 if kind=='opus' else 768,max_batch_size=2048,batch_type='tokens',**opts)
+  self.stats['inference_calls']+=1;self.stats['model_segments']+=len(tokens)
+  start=time.perf_counter()
+  try:return self.tr.translate_batch(tokens,beam_size=retry_beam or beam,return_scores=False,max_decoding_length=480 if kind=='opus' else 768,max_batch_size=512 if getattr(self,'workers',1)>1 else 2048,batch_type='tokens',**opts)
+  finally:self.stats['inference_seconds']+=time.perf_counter()-start
  def render(piece,h):
   if kind=='opus' and (not h or h[-1]!=self.tok.eos_token):
    # Never accept output cut off by the decoder budget: split and retry.
@@ -241,6 +249,7 @@ def _translate_many(self,texts,src,dst,beam,progress):
   if reason:raise ValueError(reason)
   return re.match(r'^\s*',piece).group()+out+re.search(r'\s*$',piece).group()
  def retry(piece):
+  self.stats['retries']+=1
   try:
    result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))])[0]
   except RuntimeError as ex:
@@ -252,7 +261,8 @@ def _translate_many(self,texts,src,dst,beam,progress):
   # Non-linguistic symbols, numbers and punctuation do not require translation.
   if not any(c.isalpha() for c in piece):return piece,True
   try:
-   result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))])[0]
+   self.stats['retries']+=1
+   result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))],retry_beam=max(2,beam))[0]
    return render(piece,result.hypotheses[0]),True
   except (RuntimeError,ValueError):
    # Retry shorter clauses only for anomalous output, not every paragraph.
@@ -279,7 +289,7 @@ def _translate_many(self,texts,src,dst,beam,progress):
    for i,s in enumerate(chunk):
     if not s.strip() or not any(c.isalpha() for c in s):outputs[start+i]=s;done+=1;continue
     k=key(s);hit=db.execute('select v from translations where k=?',(k,)).fetchone()
-    if hit:outputs[start+i]=hit[0];done+=1;continue
+    if hit:outputs[start+i]=hit[0];done+=1;self.stats['cache_hits']+=1;continue
     if k not in parts:
      items=[]
      for piece,ids in protected_parts(clean_source(s)):
@@ -292,11 +302,13 @@ def _translate_many(self,texts,src,dst,beam,progress):
      parts[k]=items
    # Similar lengths reduce padding and decoding waste. Preserve original order on reconstruction.
    ordered=sorted(pending,key=lambda k:len(pending[k][1]))
+   budget=4096 if getattr(self,'workers',1)>1 else 2048
+   capacity=128 if getattr(self,'workers',1)>1 else 64
    while ordered:
     batch=[];size=0
-    while ordered and len(batch)<64:
+    while ordered and len(batch)<capacity:
      k=ordered[0];n=len(pending[k][1])
-     if batch and size+n>2048:break
+     if batch and size+n>budget:break
      batch.append(ordered.pop(0));size+=n
     tokens=[pending[k][1] for k in batch]
     try:

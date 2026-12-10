@@ -49,6 +49,16 @@ def transform(data,ext,fn,dst,ocr=False):
    m=re.match(r'^(\s*(?:#{1,6}\s+|[-+]\s+|\d+\.\s+)?)(.*?)(\r?\n)?$',line);lines.append(m[1]+fn(m[2])+(m[3] or ''))
   return ''.join(lines).encode(),'.md'
  return process(data,'.'+ext,fn,dst,ocr)
+def benchmark_sample(data,ext,limit=48):
+ segments=[]
+ def collect(t):
+  if len(t.strip())>=12 and any(c.isalpha() for c in t):segments.append(t)
+  return t
+ transform(data,ext,collect,'eng_Latn',False)
+ unique=list(dict.fromkeys(segments))
+ if not unique:raise ValueError('Aucun texte disponible pour le benchmark.')
+ if len(unique)<=limit:return unique
+ return [unique[round(i*(len(unique)-1)/(limit-1))] for i in range(limit)]
 def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False):
  engine.pdf_notices=[]
  if ext.lower().lstrip('.')=='pdf':
