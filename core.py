@@ -15,6 +15,38 @@ def engine_choice(src,dst,quality,installed,selection='Automatique'):
  if selection=='NLLB':return 'nllb'
  if installed and (src,dst)==OPUS_PAIR and (selection=='OPUS-MT' or quality in ('Automatique','Rapide')):return 'opus'
  return 'nllb'
+def automatic_profile(cache_path,key,samples,measure,threads):
+ """Calibrate once, with a safe default if a profile cannot be measured."""
+ path=Path(cache_path)
+ try:
+  profiles=json.loads(path.read_text(encoding='utf-8'))
+  if not isinstance(profiles,dict):profiles={}
+ except (OSError,ValueError):profiles={}
+ if isinstance(profiles.get(key),bool):return profiles[key]
+ default=threads>=2 and threads%2==0
+ if not default:return default
+ if callable(samples):
+  try:samples=samples()
+  except Exception:return default
+ if len(samples)<24:return default
+ results=[]
+ for parallel in (False,True):
+  try:
+   elapsed,unresolved=measure(parallel,samples)
+   if elapsed>0:results.append((unresolved,elapsed,parallel))
+  except Exception:continue
+ if not results:return default
+ winner=min(results)[2]
+ # Only store a comparison when both configurations were evaluated.
+ if len(results)==2:
+  profiles[key]=winner
+  try:
+   with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as f:
+    json.dump(profiles,f);tmp=Path(f.name)
+   os.replace(tmp,path)
+  except OSError:pass
+ return winner
+
 def languages(model):
  from transformers import AutoTokenizer
  tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)

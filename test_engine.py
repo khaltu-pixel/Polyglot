@@ -116,3 +116,17 @@ class Tests(unittest.TestCase):
   self.assertEqual(len(sample),48)
   self.assertEqual(sample[0],'Paragraph number 0')
   self.assertEqual(sample[-1],'Paragraph number 199')
+
+ def test_automatic_profile_persistence_and_quality(self):
+  from core import automatic_profile
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'profile.json';calls=[]
+   def measure(parallel,samples):
+    calls.append(parallel)
+    return (1,1) if parallel else (2,0)
+   self.assertFalse(automatic_profile(path,'test',['sample']*24,measure,2))
+   self.assertEqual(calls,[False,True])
+   self.assertFalse(automatic_profile(path,'test',lambda: self.fail('unexpected extraction'),measure,2))
+   self.assertEqual(calls,[False,True])
+   self.assertTrue(automatic_profile(path,'small',['sample'],measure,2))
+   self.assertFalse(automatic_profile(path,'single',['sample']*24,measure,1))
