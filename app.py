@@ -2,7 +2,7 @@ import os,base64,time,sys,subprocess,platform,json
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
-from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR
+from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,ocr_executable
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,translate_document,convert,calibre
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide')
@@ -28,7 +28,7 @@ with st.sidebar:
     subprocess.run([sys.executable,str(ROOT/'setup_model.py'),'--opus'],check=True)
    st.rerun()
   except Exception as ex:st.error(str(ex))
- st.write('OCR : '+('Tesseract détecté' if shutil.which('tesseract') else 'non détecté'))
+ st.write('OCR : '+('Tesseract détecté' if ocr_executable() else 'non détecté'))
  st.link_button('Aide installation OCR','https://tesseract-ocr.github.io/tessdoc/Installation.html')
  if st.button('Rechercher une mise à jour'):
   try:
@@ -86,7 +86,7 @@ else:
   rows=st.session_state['benchmark'];st.dataframe(rows)
   winner=max(rows,key=lambda row:row['Segments/s'])
   st.caption(f"Plus rapide sur cet échantillon : {winner['Moteur']} · {winner['Threads']} threads. Vérifiez aussi la qualité.")
- ocr=st.checkbox('OCR PDF (Tesseract externe)')
+ ocr=st.checkbox('OCR PDF (Tesseract externe)',value=bool(ocr_executable()),help='Reconnaît les pages sans texte extractible. Les pages illisibles sont signalées dans le résultat.')
  target=st.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
  st.caption('Les fichiers EPUB, DOCX, ODT et PPTX gardent leurs ressources et styles. PDF : extraction texte, pas de conservation de mise en page. Markdown complexe : lignes protégées non traduites.')
  if st.button('Traduire',disabled=f is None):
@@ -110,16 +110,20 @@ else:
    finally:
     active.fallback=None;backup.clear()
    unresolved=getattr(active,'untranslated',[])
+   pdf_notices=getattr(active,'pdf_notices',[])
+   unread=[n for n in pdf_notices if n['status']=='unread']
    recovered=getattr(active,'recovered',[])
-   st.session_state['translation_report']={'non_traduits':unresolved,'secours_nllb':recovered,'alertes_qualite':getattr(active,'quality_warnings',[])}
+   st.session_state['translation_report']={'non_traduits':unresolved,'secours_nllb':recovered,'alertes_qualite':getattr(active,'quality_warnings',[]),'pages_pdf':pdf_notices}
    if target in CONVERT_OUTPUT and target!=ext.lstrip('.'):
     status.info('Conversion du résultat…');out=convert(out,ext,target);ext='.'+target
-   st.session_state['result']=(out,Path(f.name).stem+'_'+dst+ext);bar.progress(1.,text='Terminé');status.success('Document prêt') if not unresolved else status.warning(f'Document prêt avec {len(unresolved)} passage(s) conservé(s) en langue originale. Rapport disponible.')
+   st.session_state['result']=(out,Path(f.name).stem+'_'+dst+ext);bar.progress(1.,text='Terminé');status.success('Document prêt') if not unresolved and not unread else status.warning(f'Document partiel : {len(unresolved)} passage(s) en langue originale, {len(unread)} page(s) PDF non extraites. Rapport disponible.')
   except Exception as ex:status.error(str(ex))
 if 'result' in st.session_state:
  report=st.session_state.get('translation_report',{})
- if report.get('non_traduits') or report.get('secours_nllb'):
+ if report.get('non_traduits') or report.get('secours_nllb') or report.get('pages_pdf'):
   st.warning(f"{len(report.get('non_traduits',[]))} passage(s) non traduit(s) · {len(report.get('secours_nllb',[]))} récupéré(s) via NLLB.")
+  if report.get('pages_pdf'):
+   st.dataframe(report['pages_pdf'])
   st.download_button('Télécharger le rapport de traduction',json.dumps(report,ensure_ascii=False,indent=2),file_name='rapport_traduction.json')
  out,name=st.session_state['result'];st.download_button('Enregistrer',out,file_name=name)
  if st.checkbox('Aperçu du résultat'):

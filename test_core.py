@@ -28,4 +28,25 @@ class Tests(unittest.TestCase):
    with self.assertRaises(ValueError):list(pdf_text(d.tobytes()))
  def test_invalid_epub(self):
   with self.assertRaises(zipfile.BadZipFile):epub(b'bad',str.upper,'fra_Latn')
+ def test_pdf_mixed_blank_and_nonextractable(self):
+  from core import pdf_pages
+  from workshop import translate_document
+  class Fake:
+   def translate_many(self,texts,*args):return [t.upper() for t in texts]
+  with fitz.open() as d:
+   d.new_page()
+   d.new_page().draw_rect(fitz.Rect(20,20,400,400),fill=(0,0,0))
+   d.new_page().insert_text((50,50),'Hallo')
+   raw=d.tobytes()
+  pages,notices=pdf_pages(raw)
+  self.assertEqual(pages,[(1,''),(2,''),(3,'Hallo')])
+  self.assertEqual([n['status'] for n in notices],['blank','unread'])
+  e=Fake()
+  out,ext=translate_document(raw,'.pdf',e,'deu_Latn','fra_Latn',1,lambda a,b:None)
+  self.assertIn('PAGE 2',out.decode());self.assertIn('HALLO',out.decode())
+  self.assertEqual(e.pdf_notices,notices)
+ def test_pdf_scanned_only(self):
+  with fitz.open() as d:
+   d.new_page().draw_rect(fitz.Rect(20,20,400,400),fill=(0,0,0))
+   with self.assertRaisesRegex(ValueError,'OCR'):list(pdf_text(d.tobytes()))
 if __name__=='__main__':unittest.main()

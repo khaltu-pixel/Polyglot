@@ -1,4 +1,4 @@
-import subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os
+import shutil, subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os
 from pathlib import Path
 from lxml import etree
 import fitz
@@ -61,19 +61,63 @@ def epub(data,fn,dst):
     raw=etree.tostring(tree,encoding='UTF-8',xml_declaration=True)
    dest.writestr(info,raw)
  return out.getvalue()
-def pdf_text(data,ocr=False):
+def ocr_executable():
+ for path in (shutil.which('tesseract'),'/usr/local/bin/tesseract','/opt/homebrew/bin/tesseract'):
+  if path and Path(path).is_file():return path
+ return None
+
+def pdf_pages(data,ocr=False,src_lang='eng_Latn'):
+ """Return page text and explicit notices, without discarding scanned pages silently."""
+ pages=[]; notices=[]
+ exe=ocr_executable() if ocr else None
+ lang=src_lang.split('_')[0]
+ lang={'zho':'chi_sim' if src_lang.endswith('Hans') else 'chi_tra','nld':'nld','ces':'ces','ron':'ron','ell':'ell','heb':'heb','swh':'swa'}.get(lang,lang)
+ installed=set()
+ if exe:
+  try:
+   result=subprocess.run([exe,'--list-langs'],capture_output=True,text=True,timeout=15,check=True)
+   installed=set(result.stdout.splitlines())
+  except (OSError,subprocess.SubprocessError):exe=None
  with fitz.open(stream=data,filetype='pdf') as doc:
   if doc.needs_pass:raise ValueError('PDF protégé')
-  for i,p in enumerate(doc):
+  for i,p in enumerate(doc,1):
    t=p.get_text(sort=True).strip()
-   if not t and ocr:
-    try:t=p.get_text(textpage=p.get_textpage_ocr(language='deu+eng+fra',dpi=200,full=True)).strip()
-    except Exception as e:raise ValueError(f'OCR page {i+1} : installer Tesseract et les langues deu, eng, fra') from e
-   if not t:raise ValueError(f'Page {i+1} sans texte : OCR nécessaire ou page blanche')
-   yield t
+   if t:
+    pages.append((i,t));continue
+   # A truly blank page needs no OCR. Images and vector outlines may contain text.
+   pix=p.get_pixmap(matrix=fitz.Matrix(.5,.5),colorspace=fitz.csGRAY,alpha=False)
+   blank=all(v>=250 for v in pix.samples)
+   if blank:
+    notices.append({'page':i,'reason':'Page blanche','status':'blank'});pages.append((i,''));continue
+   reason='Page sans texte extractible : OCR nécessaire'
+   if ocr:
+    if not exe:reason='Tesseract non détecté'
+    elif lang not in installed:reason=f'Langue OCR manquante : {lang}'
+    else:
+     try:
+      bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
+      result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
+      t=result.stdout.decode('utf-8',errors='replace').strip()
+      if t:pages.append((i,t));continue
+      reason='OCR sans texte détecté (image ou scan illisible)'
+     except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
+   notices.append({'page':i,'reason':reason,'status':'unread'});pages.append((i,''))
+ if not any(t for _,t in pages):
+  if any(n['status']=='unread' for n in notices):
+   raise ValueError('Aucun texte extractible dans ce PDF. '+next(n['reason'] for n in notices if n['status']=='unread')+'. Activez l’OCR et vérifiez Tesseract et sa langue.')
+  raise ValueError('PDF entièrement blanc : aucun texte à traduire.')
+ return pages,notices
+
+def pdf_text(data,ocr=False):
+ pages,_=pdf_pages(data,ocr)
+ yield from (t for _,t in pages if t)
+
 def process(data,ext,fn,dst,ocr=False):
  if ext=='.epub':return epub(data,fn,dst),'.epub'
- if ext=='.pdf':return '\n\n'.join(fn(t) for t in pdf_text(data,ocr)).encode(),'.txt'
+ if ext=='.pdf':
+  pages,notices=pdf_pages(data,ocr)
+  unread={n['page'] for n in notices if n['status']=='unread'}
+  return '\n\n'.join(fn(t) if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages).encode(),'.txt'
  if ext=='.txt':return '\n'.join(fn(t) if t.strip() else t for t in data.decode('utf-8-sig').split('\n')).encode(),'.txt'
  raise ValueError('Format non pris en charge')
 

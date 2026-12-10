@@ -1,7 +1,7 @@
 import io, re, zipfile, shutil, subprocess, tempfile, os
 from pathlib import Path
 from lxml import etree
-from core import process
+from core import process,pdf_pages
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
@@ -50,6 +50,14 @@ def transform(data,ext,fn,dst,ocr=False):
   return ''.join(lines).encode(),'.md'
  return process(data,'.'+ext,fn,dst,ocr)
 def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False):
+ engine.pdf_notices=[]
+ if ext.lower().lstrip('.')=='pdf':
+  pages,notices=pdf_pages(data,ocr,src)
+  engine.pdf_notices=notices
+  # OCR once, not again during reconstruction.
+  translated=iter(engine.translate_many([t for _,t in pages if t],src,dst,beam,progress))
+  unread={n['page'] for n in notices if n['status']=='unread'}
+  return '\n\n'.join(next(translated) if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages).encode(),'.txt'
  segments=[]
  def collect(t):segments.append(t);return t
  transform(data,ext,collect,dst,ocr)
