@@ -7,8 +7,34 @@ test_invalid_epub (test_core.Tests.test_invalid_epub) ... ok
 test_pdf (test_core.Tests.test_pdf) ... ok
 test_txt (test_core.Tests.test_txt) ... ok
 test_unicode (test_core.Tests.test_unicode) ... ok
-
-----------------------------------------------------------------------
-Ran 9 tests in 0.011s
-
-OK
+test_batches_cache_order_and_long_segments (test_engine.Tests.test_batches_cache_order_and_long_segments) ... ok
+test_opus_decoder_limit_and_recovery (test_engine.Tests.test_opus_decoder_limit_and_recovery) ... ok
+test_specialized_routing_and_cache_isolation (test_engine.Tests.test_specialized_routing_and_cache_isolation) ... ok
+test_html (test_workshop.Tests.test_html) ... ok
+test_identity (test_workshop.Tests.test_identity) ... ok
+test_md (test_workshop.Tests.test_md) ... ok
+test_packages (test_workshop.Tests.test_packages) ... ok
+test_progress (test_workshop.Tests.test_progress) ... ok
+test_srt (test_workshop.Tests.test_srt) ... ok
+test_hallucination_keeps_source (test_quality.EngineBehaviour.test_hallucination_keeps_source) ... ok
+test_interrupt_and_resume (test_quality.EngineBehaviour.test_interrupt_and_resume) ... ok
+test_punctuation_is_never_sent (test_quality.EngineBehaviour.test_punctuation_is_never_sent) ... ok
+test_docx_runs_merged (test_quality.Formats.test_docx_runs_merged) ... ok
+test_markdown (test_quality.Formats.test_markdown) ... ok
+test_srt_cue_rewrapped (test_quality.Formats.test_srt_cue_rewrapped) ... ok
+test_comment_tail_and_br (test_quality.Formatting.test_comment_tail_and_br) ... ok
+test_paragraph_translated_as_one_unit (test_quality.Formatting.test_paragraph_translated_as_one_unit) ... ok
+test_proper_name_falls_back_to_source (test_quality.Formatting.test_proper_name_falls_back_to_source) ... ok
+test_unplaced_id_survives_and_doctype_kept (test_quality.Formatting.test_unplaced_id_survives_and_doctype_kept) ... ok
+test_problems (test_quality.Guards.test_problems) ... ok
+test_typography (test_quality.Guards.test_typography) ... ok
+test_queue_runs_saves_and_reloads (test_quality.Jobs.test_queue_runs_saves_and_reloads) ... ok
+test_measured_choice (test_quality.Selection.test_measured_choice) ... ok
+test_lossless_and_abbreviations (test_quality.Sentences.test_lossless_and_abbreviations) ... ok
+test_passthrough (test_quality.Sentences.test_passthrough) ... ok
+test_plain_text_lines (test_quality.Sentences.test_plain_text_lines) ... ok
+test_integrity_and_paths (test_updater.Updater.test_integrity_and_paths) ... ok
+test_new_files_and_local_data_kept (test_updater.Updater.test_new_files_and_local_data_kept) ... ok
+The real 1.0.1 updater must accept the files listed in update-manifest.json. ... FAIL
+test_nllb (test_integration.Real.test_nllb) ... None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+test_opus (test_integration.Real.test_opus) ... /home/user/polyglot/.venv/lib/python3.11/site-packages/transformers/models/marian/tokenization_marian.py:175: UserWarning: Recommended: pip install sacremoses.

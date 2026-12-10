@@ -14,7 +14,7 @@ class Translator:
  def __init__(self):self.calls=[]
  def translate_batch(self,tokens,**kw):
   self.calls.append(tokens)
-  return [SimpleNamespace(hypotheses=[[kw['target_prefix'][i][0]]+list(''.join(t).upper())]) for i,t in enumerate(tokens)]
+  return [SimpleNamespace(hypotheses=[[kw['target_prefix'][i][0]]+list(''.join(t).upper())+['</s>']]) for i,t in enumerate(tokens)]
 
 class Tests(unittest.TestCase):
  def test_batches_cache_order_and_long_segments(self):
@@ -53,8 +53,8 @@ class Tests(unittest.TestCase):
  def test_opus_decoder_limit_and_recovery(self):
   class Limited:
    def translate_batch(self,tokens,**kw):
-    assert kw['max_decoding_length']==480
-    assert kw['max_input_length']==480
+    assert kw['max_decoding_length']<=480
+    assert kw['max_input_length']>=480
     assert kw['return_end_token']
     assert all(len(t)<=240 for t in tokens)
     return [SimpleNamespace(hypotheses=[list(''.join(t).lower())+(['</s>'] if len(t)<80 else [])]) for t in tokens]

@@ -1,33 +1,185 @@
-import io, re, zipfile, shutil, subprocess, tempfile, os
+"""Multi-format translation (paragraph level, formatting kept), Calibre conversions and the job queue."""
+import io, re, zipfile, shutil, subprocess, tempfile, os, copy, json, threading, time, traceback, uuid
+from collections import Counter
 from pathlib import Path
 from lxml import etree
-from core import process
+from core import process, translate_tree, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
 W='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 A='http://schemas.openxmlformats.org/drawingml/2006/main'
 T='urn:oasis:names:tc:opendocument:xmlns:text:1.0'
-def xml_translate(raw,fn,kind):
- parser=etree.XMLParser(resolve_entities=False,no_network=True)
+XML_SPACE='{http://www.w3.org/XML/1998/namespace}space'
+
+ODT_VOCAB=dict(
+ blocked={'automatic-styles','font-face-decls','scripts','forms','tracked-changes','sequence-decls','variable-decls','user-field-decls'},
+ fmt={'span'},
+ atom={'s','tab','bookmark','bookmark-start','bookmark-end','soft-page-break','reference-mark','reference-mark-start','reference-mark-end','frame'},
+ brk={'line-break'},
+)
+
+# ---------------------------------------------------------------------------
+# OOXML paragraphs (DOCX w:p / PPTX a:p): runs are merged into one sentence unit.
+# Word often splits a single word over several runs ("Ener" + "giearbeit");
+# translating runs separately produced fragments and nonsense.
+# ---------------------------------------------------------------------------
+OOXML={
+ 'docx':dict(ns=W,p='p',r='r',t='t',rpr='rPr',keep={'pPr','bookmarkStart','bookmarkEnd','proofErr','commentRangeStart','commentRangeEnd','permStart','permEnd'},
+             run_atoms={'tab','drawing','footnoteReference','endnoteReference','commentReference','sym','object','pict','lastRenderedPageBreak','noBreakHyphen','softHyphen'},
+             run_breaks={'br','cr'},legacy={'fldChar','instrText'},p_breaks=set()),
+ 'pptx':dict(ns=A,p='p',r='r',t='t',rpr='rPr',keep={'pPr','endParaRPr'},run_atoms=set(),run_breaks=set(),legacy=set(),p_breaks={'br'}),
+}
+
+def _q(ns,name):return f'{{{ns}}}{name}'
+
+def _ooxml_paragraph(p,cfg,fn,stats):
+ """Translate one paragraph as a unit. Returns False (untouched) when the structure is not simple."""
+ ns=cfg['ns'];pieces=[];runs=[]
+ for child in p:
+  name=_local(child)
+  if name is None or name in cfg['keep']:continue
+  if name in cfg['p_breaks']:pieces.append(('brk',child));runs.append(child);continue
+  if name!=cfg['r']:return False                                       # hyperlink, field, revision...
+  inner=[_local(c) for c in child if _local(c)!=cfg['rpr']]
+  if any(n in cfg['legacy'] for n in inner):return False
+  texts=[c for c in child if _local(c)==cfg['t']]
+  if texts and len(texts)!=len(inner):return False                     # text mixed with tab/break in one run
+  runs.append(child)
+  if texts:
+   rpr=child.find(_q(ns,cfg['rpr']))
+   pieces.append(('t',etree.tostring(rpr) if rpr is not None else b'',child,''.join(t.text or '' for t in texts)))
+  elif any(n in cfg['run_breaks'] for n in inner):pieces.append(('brk',child))
+  else:pieces.append(('a',child))
+ text_pieces=[x for x in pieces if x[0]=='t']
+ if not any(_has_letters(x[3]) for x in text_pieces):return False
+ if len(text_pieces)==1 and all(x[0]!='brk' for x in pieces):return False   # single run: node mode is identical
+ # base style = the style carrying most characters
+ weight=Counter()
+ for x in text_pieces:weight[x[1]]+=len(x[3])
+ base=weight.most_common(1)[0][0]
+ templates={}
+ for x in text_pieces:templates.setdefault(x[1],x[2])
+ lines=[[]]
+ for x in pieces:
+  if x[0]=='brk':lines.append(x);lines.append([]);continue
+  if x[0]=='a':lines[-1].append(('a',x[1]));continue
+  style=None if x[1]==base else x[1]
+  prev=lines[-1][-1] if lines[-1] else None
+  if prev and prev[0]=='t' and prev[1]==style:lines[-1][-1]=('t',style,prev[2]+x[3])   # merge same-style runs
+  else:lines[-1].append(('t',style,x[3]))
+ index=list(p).index(runs[0])
+ for r in runs:p.remove(r)
+ def make(style,text):
+  r=copy.deepcopy(templates[base if style is None else style])
+  for c in list(r):
+   if _local(c)!=cfg['rpr']:r.remove(c)
+  t=etree.SubElement(r,_q(ns,cfg['t']));t.text=text
+  if cfg is OOXML['docx']:t.set(XML_SPACE,'preserve')
+  return r
+ new=[]
+ for line in lines:
+  if isinstance(line,tuple):new.append(line[1]);continue
+  runs_out=place(line,fn,stats) if any(x[0]=='t' and _has_letters(x[2]) for x in line) else line
+  for x in runs_out:
+   if x[0]=='a':new.append(x[1])
+   elif x[2]:new.append(make(x[1],x[2]))
+ for k,el in enumerate(new):p.insert(index+k,el)
+ if stats is not None:stats['paragraphes fusionnés']+=1
+ return True
+
+def _ooxml_translate(raw,fn,kind,stats=None):
+ parser=etree.XMLParser(resolve_entities=False,no_network=True,huge_tree=True)
+ tree=etree.fromstring(raw,parser);cfg=OOXML[kind];ns=cfg['ns']
+ done=set()
+ for p in list(tree.iter(_q(ns,cfg['p']))):
+  if _ooxml_paragraph(p,cfg,fn,stats):done.update(id(t) for t in p.iter(_q(ns,cfg['t'])))
+ for t in tree.iter(_q(ns,cfg['t'])):          # everything else: run by run, as before
+  if id(t) not in done and _has_letters(t.text):
+   lead=t.text[:len(t.text)-len(t.text.lstrip())];trail=t.text[len(t.text.rstrip()):]
+   t.text=lead+fn(_norm(t.text))+trail
+   if (lead or trail) and kind=='docx':t.set(XML_SPACE,'preserve')
+ return etree.tostring(tree,encoding='UTF-8',xml_declaration=True,standalone=True)
+
+def xml_translate(raw,fn,kind,stats=None):
  if kind=='html':
-  tree=etree.HTML(raw); blocked={'script','style','code','pre','svg','math','head'}
-  for n in tree.iter():
-   if not isinstance(n.tag,str):continue
-   if n.text and n.text.strip() and not any(a.tag in blocked for a in [n,*n.iterancestors()]):n.text=fn(n.text)
-   if n.tail and n.tail.strip() and not any(a.tag in blocked for a in n.iterancestors()):n.tail=fn(n.tail)
-  return etree.tostring(tree,method='html',encoding='UTF-8')
+  tree=etree.HTML(raw)
+  translate_tree(tree,fn,XHTML_VOCAB,stats)
+  return etree.tostring(tree.getroottree(),method='html',encoding='UTF-8')
+ if kind in OOXML:return _ooxml_translate(raw,fn,kind,stats)
+ parser=etree.XMLParser(resolve_entities=False,no_network=True,huge_tree=True)
  tree=etree.fromstring(raw,parser)
- for n in tree.iter():
-  if not isinstance(n.tag,str):continue
-  if kind=='docx' and n.tag==f'{{{W}}}t' or kind=='pptx' and n.tag==f'{{{A}}}t':
-   if n.text and n.text.strip():n.text=fn(n.text)
-  elif kind=='odt':
-   allowed={f'{{{T}}}{x}' for x in ('p','h','span','a')}
-   if n.tag in allowed and n.text and n.text.strip():n.text=fn(n.text)
-   if n.tail and n.tail.strip() and n.getparent() is not None and n.getparent().tag in allowed:n.tail=fn(n.tail)
+ translate_tree(tree,fn,ODT_VOCAB,stats)
  return etree.tostring(tree,encoding='UTF-8',xml_declaration=True)
-def transform(data,ext,fn,dst,ocr=False):
+
+# ---------------------------------------------------------------------------
+# Markdown: paragraphs are joined, emphasis/links/code located like XML formatting.
+# ---------------------------------------------------------------------------
+MD_INLINE=re.compile(r'(?P<img>!\[[^\]]*\]\([^)]*\))|(?P<code>`+[^`]+`+)|(?P<html><[^>]+>)|(?P<link>\[(?P<lt>[^\]]+)\]\((?P<lu>[^)]+)\))|(?P<em>(?P<m>\*\*|__|\*|_)(?=\S)(?P<et>.+?)(?<=\S)(?P=m))')
+def _md_inline(text,fn,stats):
+ pieces=[];pos=0
+ for m in MD_INLINE.finditer(text):
+  if m.start()>pos:pieces.append(('t',None,text[pos:m.start()]))
+  if m['link']:pieces.append(('t',('[','](%s)'%m['lu']),m['lt']))
+  elif m['em']:pieces.append(('t',(m['m'],m['m']),m['et']))
+  else:pieces.append(('a',m.group()))
+  pos=m.end()
+ if pos<len(text):pieces.append(('t',None,text[pos:]))
+ if not any(p[0]=='t' and _has_letters(p[2]) for p in pieces):return text
+ if len(pieces)==1:return pieces[0][2][:len(text)-len(text.lstrip())]+fn(_norm(text))+text[len(text.rstrip()):]
+ out=''
+ for x in place(pieces,fn,stats):
+  if x[0]=='a':out+=x[1]
+  elif x[1] is None:out+=x[2]
+  else:out+=x[1][0]+x[2]+x[1][1]
+ return out
+
+def md_translate(text,fn,stats=None):
+ lines=text.splitlines(keepends=True);out=[];para=[];fenced=False
+ def flush():
+  if para:
+   joined=' '.join(l.strip() for l in para);indent=para[0][:len(para[0])-len(para[0].lstrip())]
+   out.append(indent+_md_inline(joined,fn,stats)+('\n' if para[-1].endswith('\n') else ''));para.clear()
+ for line in lines:
+  body=line.rstrip('\r\n');eol=line[len(body):]
+  if body.lstrip().startswith(('```','~~~')):flush();fenced=not fenced;out.append(line);continue
+  if fenced or not body.strip() or body.startswith(('    ','\t')) or re.match(r'^\s*\[[^\]]+\]:\s',body) or re.fullmatch(r'\s*([-*_]\s*){3,}',body):
+   flush();out.append(line);continue
+  if body.lstrip().startswith('|'):
+   flush()
+   if re.fullmatch(r'[\s|:\-]+',body):out.append(line)
+   else:out.append('|'.join(_md_inline(c,fn,stats) if _has_letters(c) else c for c in body.split('|'))+eol)
+   continue
+  m=re.match(r'^(\s*(?:>\s*)*(?:#{1,6}\s+|[-+*]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)?)(.*)$',body)
+  if m[1].strip():flush();out.append(m[1]+_md_inline(m[2],fn,stats)+eol);continue
+  if body.lstrip().startswith('<'):flush();out.append(line);continue      # raw HTML block
+  para.append(line)
+ flush()
+ return ''.join(out)
+
+def srt_translate(text,fn):
+ """Each cue is translated as one unit, then re-wrapped on the original number of lines."""
+ blocks=re.split(r'(\n\s*\n)',text);out=[]
+ for i,b in enumerate(blocks):
+  if i%2:out.append(b);continue
+  lines=b.split('\n');head=[];k=0
+  while k<len(lines) and (re.fullmatch(r'\s*\d+\s*',lines[k]) or '-->' in lines[k]):head.append(lines[k]);k+=1
+  body=lines[k:];end=[]
+  while body and not body[-1].strip():end.insert(0,body.pop())
+  if not any(_has_letters(l) for l in body):out.append(b);continue
+  if any(l.lstrip().startswith('-') for l in body) or len(body)==1:
+   body=[fn(_norm(l)) if _has_letters(l) else l for l in body]
+  else:
+   words=fn(_norm(' '.join(body))).split();n=len(body);size=sum(map(len,words))+len(words)
+   body=[];cur=[]
+   for w in words:
+    if cur and len(body)<n-1 and len(' '.join(cur+[w]))>size/n:body.append(' '.join(cur));cur=[]
+    cur.append(w)
+   if cur:body.append(' '.join(cur))
+  out.append('\n'.join(head+body+end))
+ return ''.join(out)
+
+def transform(data,ext,fn,dst,ocr=False,stats=None):
  ext=ext.lstrip('.')
  if ext in ('docx','odt','pptx'):
   out=io.BytesIO()
@@ -35,26 +187,26 @@ def transform(data,ext,fn,dst,ocr=False):
    for info in src.infolist():
     p=info.filename; raw=src.read(info)
     selected=(ext=='docx' and re.fullmatch(r'word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml',p)) or (ext=='pptx' and re.fullmatch(r'ppt/(slides/slide\d+|notesSlides/notesSlide\d+)\.xml',p)) or (ext=='odt' and p=='content.xml')
-    dest.writestr(info,xml_translate(raw,fn,ext) if selected else raw)
+    dest.writestr(info,xml_translate(raw,fn,ext,stats) if selected else raw)
   return out.getvalue(),'.'+ext
- if ext in ('html','htm','xhtml'):return xml_translate(data,fn,'html'),'.html'
- if ext=='srt':
-  return re.sub(r'(?m)^(?!\s*$|\d+\s*$|.*-->)(.+)$',lambda m:fn(m.group()),data.decode('utf-8-sig')).encode(),'.srt'
- if ext=='md':
-  # preserve markdown delimiters and fenced code; translate plain lines only
-  lines=[]; fenced=False
-  for line in data.decode('utf-8-sig').splitlines(keepends=True):
-   if line.lstrip().startswith(('```','~~~')):fenced=not fenced;lines.append(line);continue
-   if fenced or not line.strip() or re.search(r'[\[\]`*_<>|]',line):lines.append(line);continue
-   m=re.match(r'^(\s*(?:#{1,6}\s+|[-+]\s+|\d+\.\s+)?)(.*?)(\r?\n)?$',line);lines.append(m[1]+fn(m[2])+(m[3] or ''))
-  return ''.join(lines).encode(),'.md'
- return process(data,'.'+ext,fn,dst,ocr)
-def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False):
- segments=[]
- def collect(t):segments.append(t);return t
+ if ext in ('html','htm','xhtml'):return xml_translate(data,fn,'html',stats),'.html'
+ if ext=='srt':return srt_translate(data.decode('utf-8-sig'),fn).encode(),'.srt'
+ if ext=='md':return md_translate(data.decode('utf-8-sig'),fn,stats).encode(),'.md'
+ return process(data,'.'+ext,fn,dst,ocr,stats)
+
+def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None):
+ """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
+ report=report if report is not None else new_report()
+ segments=[];seen=set()
+ def collect(t):
+  if t not in seen:seen.add(t);segments.append(t)
+  return t
  transform(data,ext,collect,dst,ocr)
- translated=iter(engine.translate_many(segments,src,dst,beam,progress))
- return transform(data,ext,lambda t:next(translated),dst,ocr)
+ outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
+ table=dict(zip(segments,outs))
+ if 'pairs' in report:report['pairs']=list(zip(segments,outs))     # bilingual preview
+ return transform(data,ext,table.__getitem__,dst,ocr,report['stats'])
+
 def calibre():
  for p in [shutil.which('ebook-convert'),'/Applications/calibre.app/Contents/MacOS/ebook-convert',os.path.join(os.environ.get('ProgramFiles','C:/Program Files'),'Calibre2','ebook-convert.exe')]:
   if p and Path(p).is_file():return p
@@ -76,3 +228,83 @@ def convert(data,source,target,progress=lambda n:None):
    if p.wait() or not b.is_file():raise RuntimeError(''.join(logs)[-2000:] or 'Conversion échouée')
   progress(100)
   return b.read_bytes()
+
+# ---------------------------------------------------------------------------
+# Job queue. Translations run in one background thread so that Streamlit reruns
+# (any click) no longer interrupt them. Jobs, sources and results live on disk:
+# after closing the app, unfinished jobs are listed again and resume from the cache.
+# ---------------------------------------------------------------------------
+class Queue:
+ def __init__(self,root,engine_factory):
+  self.root=Path(root);self.dir=self.root/'jobs';self.out=self.root/'traductions'
+  self.dir.mkdir(exist_ok=True);self.out.mkdir(exist_ok=True)
+  self.engine_factory=engine_factory;self.lock=threading.RLock();self.wake=threading.Event()
+  self.jobs={};self.live={}
+  for f in sorted(self.dir.glob('*.json')):
+   if f.name.endswith('.pairs.json'):continue
+   try:job=json.loads(f.read_text())
+   except (OSError,ValueError):continue
+   if job.get('status') in ('en cours','en attente'):job['status']='interrompu'   # app was closed
+   self.jobs[job['id']]=job
+  self.thread=threading.Thread(target=self._loop,daemon=True,name='polyglot-queue');self.thread.start()
+ def _save(self,job):
+  tmp=self.dir/(job['id']+'.json.tmp');tmp.write_text(json.dumps(job,ensure_ascii=False,indent=1));os.replace(tmp,self.dir/(job['id']+'.json'))
+ def add(self,name,data,options):
+  job=dict(id=time.strftime('%Y%m%d-%H%M%S-')+uuid.uuid4().hex[:6],name=name,status='en attente',options=options,
+           created=time.time(),done=0,total=0,elapsed=0.0,error='',result='',report=None)
+  (self.dir/(job['id']+Path(name).suffix.lower())).write_bytes(data)
+  with self.lock:self.jobs[job['id']]=job;self._save(job)
+  self.wake.set();return job['id']
+ def list(self):
+  with self.lock:return [dict(j) for j in sorted(self.jobs.values(),key=lambda j:j['created'])]
+ def pause(self,jid):
+  with self.lock:
+   j=self.jobs[jid]
+   if j['status']=='en attente':j['status']='en pause';self._save(j)
+   elif j['status']=='en cours':self.live[jid]='en pause'
+ def cancel(self,jid):
+  with self.lock:
+   j=self.jobs[jid]
+   if j['status']=='en cours':self.live[jid]='annulé'
+   elif j['status'] not in ('terminé',):j['status']='annulé';self._save(j)
+ def resume(self,jid):
+  with self.lock:
+   j=self.jobs[jid]
+   if j['status'] in ('en pause','interrompu','erreur','annulé'):j['status']='en attente';j['error']='';self._save(j);self.wake.set()
+ def remove(self,jid):
+  with self.lock:
+   j=self.jobs.get(jid)
+   if not j or j['status']=='en cours':return
+   for f in self.dir.glob(jid+'*'):f.unlink()
+   del self.jobs[jid]
+ def _next(self):
+  with self.lock:
+   for j in sorted(self.jobs.values(),key=lambda j:j['created']):
+    if j['status']=='en attente':j['status']='en cours';self._save(j);return j
+ def _loop(self):
+  while True:
+   job=self._next()
+   if not job:self.wake.wait(2);self.wake.clear();continue
+   self._run(job)
+ def _run(self,job):
+  o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[]
+  src_file=self.dir/(jid+Path(job['name']).suffix.lower())
+  def progress(done,total):
+   with self.lock:job['done']=done;job['total']=total;job['elapsed']=base+time.monotonic()-start
+  def stop():return jid in self.live
+  try:
+   engine=self.engine_factory(o['kind'],o['threads'],tuple(o['pair']))
+   out,ext=translate_document(src_file.read_bytes(),Path(job['name']).suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop)
+   if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
+   name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
+   while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1
+   dest.write_bytes(out)
+   (self.dir/(jid+'.pairs.json')).write_text(json.dumps(report['pairs'],ensure_ascii=False))
+   status,job['result'],job['error']='terminé',str(dest),''
+  except Interrupted:status=self.live.get(jid,'en pause')
+  except Exception as ex:status='erreur';job['error']=f'{type(ex).__name__}: {ex}';traceback.print_exc()
+  with self.lock:
+   self.live.pop(jid,None)
+   job['status']=status;job['elapsed']=base+time.monotonic()-start
+   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500]}
+   self._save(job)

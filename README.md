@@ -1,2 +1,2 @@
-# POLYGLOT 0.8
-Offline document translation workshop. See README.txt. Experimental: native installation and linguistic quality not yet independently verified.
+# POLYGLOT 1.1.0
+Traduction documentaire locale et hors ligne (NLLB-200 + moteurs OPUS-MT spécialisés, CTranslate2 INT8). Voir README.txt (utilisation) et BENCHMARKS.md (mesures réelles et limites).

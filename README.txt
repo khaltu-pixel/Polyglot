@@ -14,3 +14,18 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Chaque moteur garde son propre cache ; reprendre avec les mêmes paramètres réutilise les lots terminés.
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
+
+POLYGLOT 1.1.0 — fiabilité, phrases entières, bibliothèque de moteurs
+Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3 sont conservés. Aucune nouvelle dépendance.
+- Traduction phrase par phrase : les paragraphes sont découpés en phrases (abréviations allemandes, initiales, ordinaux protégés). NLLB ne saute plus de phrases dans les longs paragraphes.
+- Mots mis en forme (italique, Sperrschrift, gras) : la phrase entière est traduite, puis la mise en forme est replacée. Si elle ne peut pas l'être, le texte est gardé et seule la mise en forme est perdue (compté dans le rapport). Ancres, numéros de page et appels de note sont conservés.
+- DOCX/PPTX : les fragments de mots créés par Word (« Ener » + « giearbeit ») sont réunis avant traduction. Markdown : emphase, liens et paragraphes traduits. SRT : chaque sous-titre traduit d'un bloc.
+- Ponctuation : „ “ « » – sont inconnus des deux moteurs ; ils sont normalisés pour le modèle puis la typographie de la langue cible est restaurée (« » en français).
+- Garde-fous : ponctuation et nombres seuls ne sont jamais envoyés au modèle (ils produisaient du texte inventé). Chaque phrase est contrôlée (sortie tronquée, répétitions, ajout, omission, nombres manquants) ; en cas de problème : nouvelle tentative, puis redécoupage, sinon la phrase originale est conservée et signalée. Une traduction inventée n'est jamais gardée.
+- File de traduction : plusieurs fichiers, traitement en arrière-plan (un clic dans l'interface n'interrompt plus la traduction), pause, reprise, annulation, reprise après fermeture de l'application. Résultats dans le dossier traductions/.
+- Rapport de contrôle par document (phrases reprises, signalées, laissées en langue source, export CSV) et aperçu bilingue.
+- Bibliothèque de moteurs OPUS-MT (~150-170 Mo chacun, installables et supprimables) : allemand↔français, anglais↔français, espagnol↔français, italien→français, arabe↔français. Les autres paires (dont portugais, français→italien, langues africaines) utilisent NLLB. Un seul modèle est chargé en mémoire à la fois.
+- Diagnostic matériel (cœurs, RAM, AVX2, disque). EPUB : langue écrite en code BCP 47 (fr), DOCTYPE conservé, mimetype conforme.
+- Le cache v3 est au niveau de la phrase : les traductions de la 1.0 ne sont pas réutilisées (la segmentation a changé).
+Mesures et limites : voir BENCHMARKS.md sur GitHub. Les mesures ont été faites sur un processeur Xeon limité à 2 cœurs et AVX2, pas sur le MacBook 2017 : les durées réelles y seront différentes.
+Moteurs OPUS-MT : Helsinki-NLP (CC BY 4.0), conversions CTranslate2 de michaelfeil et ooeoeo (Apache 2.0).

@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
   return b.getvalue()
  def test_epub(self):
   with zipfile.ZipFile(io.BytesIO(epub(self.book(),str.upper,'fra_Latn'))) as z:
-   self.assertEqual(z.read('a.png'),b'IMAGE');self.assertEqual(z.namelist()[0],'mimetype');r=etree.fromstring(z.read('a.xhtml'));self.assertIn('HALLO WELT HEUTE',''.join(r.itertext()));self.assertIn('x',''.join(r.itertext()));self.assertIn(b'fra',z.read('a.opf'))
+   self.assertEqual(z.read('a.png'),b'IMAGE');self.assertEqual(z.namelist()[0],'mimetype');r=etree.fromstring(z.read('a.xhtml'));self.assertIn('HALLO WELT HEUTE',''.join(r.itertext()));self.assertIn('x',''.join(r.itertext()));self.assertIn(b'>fr<',z.read('a.opf'))
  def test_encrypted(self):
   with self.assertRaises(ValueError):epub(self.book(True),str.upper,'fra_Latn')
  def test_pdf(self):
