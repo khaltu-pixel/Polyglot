@@ -2,7 +2,7 @@ import os,base64,time,sys,subprocess,platform,threading,gc,json,shutil,csv,io
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
-from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,installed_specialists,hardware,automatic_profile,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
+from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,automatic_profile,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
@@ -17,8 +17,8 @@ class Loader:
   with self.lock:
    if self.key!=(kind,threads,pair,parallel):
     self.engine=None;self.key=None;gc.collect()
-    path=ROOT/'model' if kind=='nllb' else ROOT/'model'/SPECIALISTS[pair]['dir']
-    self.engine=Engine(path,ROOT/'cache.sqlite3',kind,threads,pair=pair,parallel=parallel);self.key=(kind,threads,pair,parallel)
+    path={'nllb':ROOT/'model','nllb13':ROOT/'model'/NLLB13['dir']}.get(kind) or ROOT/'model'/SPECIALISTS[pair]['dir']
+    self.engine=Engine(path,ROOT/'cache.sqlite3','opus' if kind=='opus' else 'nllb',threads,pair=pair,parallel=parallel);self.key=(kind,threads,pair,parallel)
    return self.engine
  def unload(self):
   with self.lock:self.engine=None;self.key=None;gc.collect()
@@ -57,7 +57,24 @@ def safe_name(n):return ''.join(c for c in n.strip() if c.isalnum() or c in ' -_
 @st.cache_data(ttl=60)
 def diagnosis():return hardware()
 def busy():return any(j['status'] in ('en cours','en attente') for j in queue().list())
-def mb(n):return f'{n:.0f} Mo' if n<1000 else f'{n/1000:.1f} Go'
+ENGINE_NAMES={'opus':'OPUS-MT','nllb':'NLLB','nllb13':'NLLB 1.3B'}
+def setup(args,name):
+ """Run setup_model.py in a subprocess, showing its last progress line; True when the test translation passed."""
+ box=st.empty()
+ with st.spinner(f'Téléchargement et test de {name}…'):
+  p=subprocess.Popen([sys.executable,'-u',str(ROOT/'setup_model.py'),*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
+  buf=last=''
+  while True:
+   ch=p.stdout.read(1)
+   if not ch:break
+   if ch in '\r\n':
+    if buf.strip():last=buf.strip();box.caption(last[-120:])
+    buf=''
+   else:buf+=ch
+  code=p.wait()
+ if code:st.error('Installation échouée : '+(buf or last)[-300:])
+ return not code
+def mb(n):return f'{n:.0f} Mo' if n<1000 else f'{n/1000:.1f} Go'.replace('.',',')
 
 with st.sidebar:
  st.subheader('Centre de contrôle')
@@ -75,6 +92,10 @@ with st.sidebar:
  installed=installed_specialists(ROOT)
  with st.expander(f'Bibliothèque de moteurs · {len(installed)}/{len(SPECIALISTS)} installés'):
   st.caption('Moteurs OPUS-MT spécialisés, plus rapides que NLLB sur leur paire. Les autres langues utilisent NLLB.')
+  for old in LEGACY_SPECIALISTS:
+   if (ROOT/'model'/old/'ready').is_file():
+    c1,c2=st.columns([3,2]);c1.caption(f'Ancien moteur {old} (remplacé par une version plus précise)')
+    if c2.button('Supprimer',key='old'+old,disabled=busy()):loader().unload();shutil.rmtree(ROOT/'model'/old,ignore_errors=True);st.rerun()
   for pair,spec in SPECIALISTS.items():
    name=f"{label(pair[0]).split(' ·')[0]} → {label(pair[1]).split(' ·')[0]}"
    c1,c2=st.columns([3,2])
@@ -82,21 +103,16 @@ with st.sidebar:
    if pair in installed:
     if c2.button('Supprimer',key='del'+spec['dir'],disabled=busy()):
      loader().unload();shutil.rmtree(ROOT/'model'/spec['dir'],ignore_errors=True);st.rerun()
-   elif c2.button('Installer',key='get'+spec['dir']):
-    box=st.empty()
-    with st.spinner(f'Téléchargement et test de {name}…'):
-     p=subprocess.Popen([sys.executable,'-u',str(ROOT/'setup_model.py'),'--specialist',*pair],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
-     buf=''
-     while True:
-      ch=p.stdout.read(1)
-      if not ch:break
-      if ch in '\r\n':
-       if buf.strip():box.caption(buf.strip()[-120:])
-       buf=''
-      else:buf+=ch
-     code=p.wait()
-    if code:st.error('Installation échouée : '+buf[-300:])
-    else:st.rerun()
+   elif c2.button('Installer',key='get'+spec['dir']) and setup(['--specialist',*pair],name):st.rerun()
+ big=nllb13_ready(ROOT)
+ with st.expander('Moteur haute qualité · NLLB 1.3B · '+('installé' if big else 'non installé')):
+  st.caption('Mêmes 200 langues que NLLB, traductions plus précises (+0,7 à +2,5 chrF mesurés, langues africaines comprises), '
+             'mais 1,5 à 2,5 fois plus lent et ~3,6 Go de RAM. Utilisé en mode « Approfondi » quand il fait mieux que le moteur spécialisé.')
+  st.write(f"~{mb(NLLB13['size'])} sur le disque")
+  if big:
+   if st.button('Supprimer',key='del-nllb13',disabled=busy()):loader().unload();shutil.rmtree(ROOT/'model'/NLLB13['dir'],ignore_errors=True);st.rerun()
+  elif hw['ram_gb'] and hw['ram_gb']<7.5:st.warning('Moins de 8 Go de RAM : ce moteur n’est pas recommandé sur cette machine.')
+  elif st.button('Installer',key='get-nllb13') and setup(['--nllb13'],'NLLB 1.3B'):st.rerun()
  st.write('Calibre : '+('détecté' if calibre() else 'absent'))
  if not calibre():
   mac=platform.mac_ver()[0]
@@ -170,11 +186,12 @@ else:
  has_specialist=(src,dst) in installed
  with st.expander('Options avancées'):
   quality=st.radio('Mode',['Automatique','Rapide','Équilibré','Approfondi'],horizontal=True)
-  st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4. Le cache conserve les traductions entre les sessions.')
-  choices=['Automatique','NLLB']+(['OPUS-MT'] if has_specialist else [])
+  st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4'+(' (NLLB 1.3B si plus précis)' if big else '')+'. Le cache conserve les traductions entre les sessions.')
+  choices=['Automatique','NLLB']+(['NLLB 1.3B'] if big else [])+(['OPUS-MT'] if has_specialist else [])
   selection=st.selectbox('Moteur',choices)
   auto=min(8,physical_cores())
   threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. La répartition des calculs est mesurée automatiquement à la première utilisation.')
+  bilingual=st.checkbox('Version bilingue (EPUB, HTML) : chaque paragraphe original suivi de sa traduction',help='Pour étudier ou relire. L’original est affiché en plus pâle ; la table des matières reste dans la langue cible.')
   ocr=st.checkbox('OCR des pages PDF numérisées',value=bool(ocr_backend()),disabled=not ocr_backend(),help=ocr_backend() or 'Aucun moteur OCR détecté')
   if has_specialist and src=='deu_Latn' and st.button('Comparer les moteurs (sans cache)',disabled=busy()):
    samples=['Die Energiearbeit erfordert eine sorgfältige Vorbereitung.','Die Bedeutung der Formel hängt vom Zusammenhang ab.','Der Schüler liest das Buch und schreibt seine Beobachtungen auf.','Es ist wichtig, die einzelnen Schritte zu unterscheiden.','Die Übung wird am nächsten Morgen wiederholt.','Die Konzentration auf das Ziel bleibt während der gesamten Arbeit erhalten.']
@@ -190,13 +207,15 @@ else:
    rows=st.session_state['benchmark'];st.dataframe(rows)
    winner=max(rows,key=lambda row:row['Segments/s'])
    st.caption(f"Plus rapide sur cet échantillon : {winner['Moteur']}. Vérifiez aussi la qualité.")
- kind=engine_choice(src,dst,quality,installed,selection)
+ kind=engine_choice(src,dst,quality,installed,selection,big)
+ if kind=='nllb13' and quality=='Approfondi':st.caption('NLLB 1.3B avec 4 hypothèses : le plus précis et le plus lent (~165 caractères/s mesurés sur 2 cœurs, environ 1 h pour un livre de 600 000 caractères). Le mode Équilibré est environ 4 fois plus rapide (mesuré en allemand → français).')
+ if kind=='nllb13' and hw['free_gb'] is not None and hw['free_gb']<3.5:st.warning(f"NLLB 1.3B a besoin d’environ 3,6 Go de RAM et seuls {hw['free_gb']} Go sont disponibles : fermez d’autres applications, ou choisissez le mode Équilibré.")
  if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs (barre latérale).')
- st.caption('Traduction locale · '+('moteur OPUS-MT spécialisé' if kind=='opus' else 'moteur NLLB universel')+' · EPUB, DOCX, ODT, PPTX : styles et ressources conservés · PDF : texte extrait, mise en page non conservée.')
+ st.caption('Traduction locale · '+{'opus':'moteur OPUS-MT spécialisé','nllb':'moteur NLLB universel','nllb13':'moteur NLLB 1.3B haute qualité'}[kind]+' · EPUB, DOCX, ODT, PPTX : styles et ressources conservés · PDF : texte extrait, mise en page non conservée.')
  if st.button('Ajouter à la file de traduction',disabled=not files,type='primary'):
   entries=glossary_load(gloss) if gloss!='Aucun' else []
   for f in files:
-   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,target=target,glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
+   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=target,glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
 
  @st.fragment(run_every=2)
@@ -208,7 +227,7 @@ else:
   for j in reversed(jobs[-15:]):
    jid=j['id'];done,total=j['done'],j['total'];el=j['elapsed']
    with st.container(border=True):
-    head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {'OPUS-MT' if j['options']['kind']=='opus' else 'NLLB'}"
+    head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
     st.markdown(head)
     if total:
      st.progress(min(1.0,done/total),text=f'{done}/{total} segments · {100*done/total:.1f} %')
@@ -240,6 +259,9 @@ else:
        buf=io.StringIO();w=csv.writer(buf);w.writerow(['type','source','sortie','terme']);w.writerows([[i['type'],i['source'],i['sortie'],i.get('terme','')] for i in rep['issues']])
        st.download_button('Exporter les passages signalés (CSV)',buf.getvalue().encode('utf-8-sig'),file_name=Path(j['name']).stem+'_controle.csv',key='csv'+jid)
       else:st.caption('Aucun passage signalé.')
+      if rep.get('relire'):
+       st.write(f"À relire en priorité : {len(rep['relire'])} passage(s), les 5 % où le moteur est le moins sûr de lui (indicatif).")
+       st.dataframe([{'Confiance':round(100*2.718281828**r['confiance']),'Source':r['source'],'Traduction':r['sortie']} for r in rep['relire']],use_container_width=True,height=220)
       st.download_button('Rapport complet (JSON)',json.dumps(rep,ensure_ascii=False,indent=1).encode('utf-8'),file_name=Path(j['name']).stem+'_rapport.json',key='json'+jid)
       if rep.get('performance'):st.caption('Performance : '+' · '.join(f'{k} {round(v,1) if isinstance(v,float) else v}' for k,v in rep['performance'].items()))
     if rep.get('terminologie') and st.toggle('Terminologie',key='t'+jid,help='Termes du glossaire et noms propres probables : cohérence dans tout le document'):
@@ -261,9 +283,11 @@ else:
      queue().again(jid,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun(scope='fragment')
     pairs=ROOT/'jobs'/(jid+'.pairs.json')
     if j['status']=='terminé' and pairs.is_file() and st.toggle('Aperçu bilingue',key='b'+jid):
-     data=json.loads(pairs.read_text());q=st.text_input('Rechercher',key='q'+jid)
-     rows=[{'Original':a,'Traduction':b} for a,b in data if not q or q.lower() in a.lower() or q.lower() in b.lower()]
-     st.dataframe(rows[:400],use_container_width=True,height=320)
+     data=[list(x)+[None]*(3-len(x)) for x in json.loads(pairs.read_text())];c1,c2=st.columns([3,1])
+     q=c1.text_input('Rechercher',key='q'+jid);low=c2.toggle('Moins sûres d’abord',key='o'+jid,help='Classement par confiance du moteur : aide à choisir quoi relire en premier.')
+     if low:data=sorted(data,key=lambda x:x[2] if x[2] is not None else 0)
+     rows=[{'Original':a,'Traduction':b,'Confiance':None if c is None else round(100*2.718281828**c)} for a,b,c in data if not q or q.lower() in a.lower() or q.lower() in b.lower()]
+     st.dataframe(rows[:400],use_container_width=True,height=320,column_config={'Confiance':st.column_config.NumberColumn('Confiance',help='Probabilité moyenne des mots choisis par le moteur (%). Indicatif : une valeur basse signale une phrase à relire, pas une erreur certaine.')})
   if st.button('Ouvrir le dossier des traductions'):
    folder=str(ROOT/'traductions')
    try:

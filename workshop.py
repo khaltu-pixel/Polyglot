@@ -3,7 +3,7 @@ import io, re, zipfile, shutil, subprocess, tempfile, os, copy, json, threading,
 from collections import Counter
 from pathlib import Path
 from lxml import etree
-from core import process, translate_tree, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
+from core import process, translate_tree, bilingual_originals, insert_originals, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
@@ -101,10 +101,12 @@ def _ooxml_translate(raw,fn,kind,stats=None):
    if (lead or trail) and kind=='docx':t.set(XML_SPACE,'preserve')
  return etree.tostring(tree,encoding='UTF-8',xml_declaration=True,standalone=True)
 
-def xml_translate(raw,fn,kind,stats=None):
+def xml_translate(raw,fn,kind,stats=None,src=None,bilingual=False):
  if kind=='html':
   tree=etree.HTML(raw)
+  pairs=bilingual_originals(tree) if bilingual and src else []
   translate_tree(tree,fn,XHTML_VOCAB,stats)
+  if pairs:insert_originals(pairs,src)
   return etree.tostring(tree.getroottree(),method='html',encoding='UTF-8')
  if kind in OOXML:return _ooxml_translate(raw,fn,kind,stats)
  parser=etree.XMLParser(resolve_entities=False,no_network=True,huge_tree=True)
@@ -179,7 +181,7 @@ def srt_translate(text,fn):
   out.append('\n'.join(head+body+end))
  return ''.join(out)
 
-def transform(data,ext,fn,dst,ocr=False,stats=None):
+def transform(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False):
  ext=ext.lstrip('.')
  if ext in ('docx','odt','pptx'):
   out=io.BytesIO()
@@ -189,10 +191,10 @@ def transform(data,ext,fn,dst,ocr=False,stats=None):
     selected=(ext=='docx' and re.fullmatch(r'word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml',p)) or (ext=='pptx' and re.fullmatch(r'ppt/(slides/slide\d+|notesSlides/notesSlide\d+)\.xml',p)) or (ext=='odt' and p=='content.xml')
     dest.writestr(info,xml_translate(raw,fn,ext,stats) if selected else raw)
   return out.getvalue(),'.'+ext
- if ext in ('html','htm','xhtml'):return xml_translate(data,fn,'html',stats),'.html'
+ if ext in ('html','htm','xhtml'):return xml_translate(data,fn,'html',stats,src,bilingual),'.html'
  if ext=='srt':return srt_translate(data.decode('utf-8-sig'),fn).encode(),'.srt'
  if ext=='md':return md_translate(data.decode('utf-8-sig'),fn,stats).encode(),'.md'
- return process(data,'.'+ext,fn,dst,ocr,stats)
+ return process(data,'.'+ext,fn,dst,ocr,stats,src,bilingual)
 
 def benchmark_sample(data,ext,limit=48):
  """Texts spread over the whole document, for the automatic CPU calibration."""
@@ -207,7 +209,7 @@ def benchmark_sample(data,ext,limit=48):
  if len(unique)<=limit:return unique
  return [unique[round(i*(len(unique)-1)/(limit-1))] for i in range(limit)]
 
-def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None):
+def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None,bilingual=False):
  """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
  report=report if report is not None else new_report()
  ext=ext.lower().lstrip('.')
@@ -224,9 +226,12 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
  transform(data,ext,collect,dst,ocr)
  outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
  table=dict(zip(segments,outs))
- if 'pairs' in report:report['pairs']=list(zip(segments,outs))     # bilingual preview
+ conf=report.get('confiance',{})
+ if 'pairs' in report:report['pairs']=[(a,b,conf.get(a)) for a,b in zip(segments,outs)]     # bilingual preview
+ scored=sorted((c,a,b) for a,b in zip(segments,outs) if (c:=conf.get(a)) is not None)
+ report['relire']=[{'source':a,'sortie':b,'confiance':c} for c,a,b in scored[:max(1,len(scored)//20)]] if len(scored)>=20 else []
  report['terminologie']=terminology(segments,outs,src,getattr(engine,'glossary',None),dst)
- return transform(data,ext,table.__getitem__,dst,ocr,report['stats'])
+ return transform(data,ext,table.__getitem__,dst,ocr,report['stats'],src,bilingual)
 
 _CAPITALISED_NOUNS={'deu','ltz'}         # every noun is capitalised: names cannot be told apart
 def terminology(sources,targets,src,glossary=None,dst=None):
@@ -357,8 +362,8 @@ class Queue:
    data=src_file.read_bytes();suffix=Path(job['name']).suffix
    engine=self.engine_factory(o,lambda:benchmark_sample(data,suffix,24))
    engine.glossary=o.get('glossary') or []
-   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop)
-   finally:engine.glossary=[]
+   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False))
+   finally:engine.glossary=[];engine.fallback=None        # releases the NLLB fallback (~1.7 GB) after the job
    if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
    while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1
@@ -370,5 +375,5 @@ class Queue:
   with self.lock:
    self.live.pop(jid,None)
    job['status']=status;job['elapsed']=base+time.monotonic()-start
-   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'pdf':report.get('pdf',[]),'performance':dict(getattr(engine,'stats',{}) or {}) if engine else {}}
+   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'relire':report.get('relire',[])[:300],'pdf':report.get('pdf',[]),'performance':dict(getattr(engine,'stats',{}) or {}) if engine else {}}
    self._save(job)

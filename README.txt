@@ -15,6 +15,18 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
 
+POLYGLOT 1.3.0 — moteurs plus précis, version bilingue, phrases à relire
+Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, cpu-profiles.json, glossaires/ sont conservés. Aucune nouvelle dépendance.
+- Anglais ↔ français : nouveaux moteurs OPUS-MT « tc-big » (~230 Mo chacun), nettement plus précis (chrF 72,2 au lieu de 68,4 en anglais → français ; 67,7 au lieu de 65,2 en français → anglais), un peu plus lents mais encore 3 à 4 fois plus rapides que NLLB. À installer depuis la bibliothèque ; les anciens moteurs anglais peuvent y être supprimés.
+- Moteur haute qualité facultatif NLLB 1.3B (~1,4 Go, ~3,6 Go de RAM) : mêmes 200 langues, +0,7 à +2,5 chrF mesurés face à NLLB 600M sur les 12 paires testées (lingala, kikongo, swahili compris). Utilisé en mode « Approfondi » seulement là où il bat le moteur spécialisé d'au moins 0,5 chrF, ou choisi à la main. Déconseillé si moins de 8 Go de RAM.
+- NLLB plus rapide (~20 %) quand la source et la cible s'écrivent en alphabet latin : la sortie est limitée aux mots latins (carte de vocabulaire construite localement, rien n'est téléchargé), sans perte de qualité mesurée ; les citations grecques ou cyrilliques restent possibles.
+- Version bilingue (EPUB, HTML) : chaque paragraphe original, en plus pâle, suivi de sa traduction.
+- « À relire en priorité » : chaque phrase reçoit un indice de confiance du moteur ; le rapport liste les 5 % les moins sûres et l'aperçu bilingue peut les trier en premier. Mesuré : les 10 % les moins sûres sont nettement moins bonnes (8 à 12 points chrF de moins que la moyenne).
+- PDF : les mots coupés en fin de ligne (« Erkennt-\nnis ») sont recollés ; adresses web : la ponctuation finale n'en fait plus partie.
+- Typographie : « possible », mais (et non « possible , » mais) — corrigé aussi pour les traductions déjà en cache.
+- Testés et non retenus : moteurs OPUS-MT français ↔ lingala, kikongo, swahili (7 à 18 points chrF sous NLLB).
+Licences : tc-big = Helsinki-NLP (CC BY 4.0), conversion CTranslate2 craftwise (aucune licence déclarée par le dépôt de conversion) ; NLLB 1.3B = Meta (CC BY-NC 4.0), conversion OpenNMT. Révisions figées, téléchargées uniquement à la demande.
+
 POLYGLOT 1.2.0 — glossaires, phrases entières, bibliothèque de moteurs
 Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, cpu-profiles.json, glossaires/ sont conservés. Aucune nouvelle dépendance.
 Conservé de la 1.1.1 : OCR Apple Vision (macOS, sans installation) puis Tesseract, pages PDF illisibles marquées [PAGE n — …] au lieu d'être perdues, calibrage CPU automatique mémorisé, secours NLLB pour les phrases qu'un moteur spécialisé n'arrive pas à traduire, éléments protégés.

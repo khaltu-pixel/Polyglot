@@ -57,6 +57,10 @@ class Guards(unittest.TestCase):
   self.assertEqual(restore_typography('„Der Mensch“ – sagt er.','"L\'homme" - dit-il.','fra_Latn'),'« L\'homme » – dit-il.')
   self.assertEqual(restore_typography('Ist das so?','Est - ce ainsi?','fra_Latn'),'Est-ce ainsi?')
   self.assertEqual(restore_typography('A - B','A - ce','fra_Latn'),'A - ce')
+  self.assertEqual(restore_typography('nicht „den einzig möglichen“ Weg','vérité "la seule voie possible ," mais','fra_Latn'),'vérité «\xa0la seule voie possible\xa0», mais')   # book, 1.3
+  self.assertEqual(restore_typography('„Ja“, sagt er.','"Yes," he said.','eng_Latn'),'“Yes,” he said.')
+  from core import quote_comma
+  self.assertEqual(quote_comma('possible ,\xa0» mais','fra_Latn'),'possible\xa0», mais')   # 1.2 cache entries
 
 class Selection(unittest.TestCase):
  def test_measured_choice(self):
@@ -68,6 +72,14 @@ class Selection(unittest.TestCase):
   self.assertEqual(engine_choice('fra_Latn','spa_Latn','Équilibré',every),'opus')
   self.assertEqual(engine_choice('por_Latn','fra_Latn','Rapide',every),'nllb')
   self.assertEqual(engine_choice('deu_Latn','fra_Latn','Rapide',set()),'nllb')
+  # optional NLLB 1.3B: Approfondi only, and only where measured >= 0.5 chrF better than the specialist
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Approfondi',every,'Automatique',True),'nllb13')
+  self.assertEqual(engine_choice('eng_Latn','fra_Latn','Approfondi',every,'Automatique',True),'opus')   # tc-big 72.2 vs 70.6
+  self.assertEqual(engine_choice('fra_Latn','deu_Latn','Approfondi',every,'Automatique',True),'opus')   # +0.2 only
+  self.assertEqual(engine_choice('fra_Latn','lin_Latn','Approfondi',every,'Automatique',True),'nllb13')
+  self.assertEqual(engine_choice('fra_Latn','lin_Latn','Équilibré',every,'Automatique',True),'nllb')
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Rapide',every,'NLLB 1.3B',True),'nllb13')
+  self.assertEqual(engine_choice('deu_Latn','fra_Latn','Approfondi',every,'OPUS-MT',True),'opus')
 
 class EngineBehaviour(unittest.TestCase):
  def test_hallucination_keeps_source(self):
@@ -156,7 +168,7 @@ class Jobs(unittest.TestCase):
    job=q.list()[0];self.assertEqual(job['status'],'terminé',job['error'])
    self.assertEqual(Path(job['result']).read_text(),'DAS IST GUT.\n\nZWEITER ABSATZ.')
    self.assertEqual(Path(job['result']).name,'buch_fra_Latn.txt')
-   self.assertEqual(json.loads((Path(d)/'jobs'/(jid+'.pairs.json')).read_text())[0],['Das ist gut.','DAS IST GUT.'])
+   self.assertEqual(json.loads((Path(d)/'jobs'/(jid+'.pairs.json')).read_text())[0][:2],['Das ist gut.','DAS IST GUT.'])
    q2=Queue(d,None);self.assertEqual(q2.list()[0]['status'],'terminé')    # persisted on disk
 
 if __name__=='__main__':unittest.main()

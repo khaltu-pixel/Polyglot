@@ -1,4 +1,4 @@
-# POLYGLOT 1.2.0 — mesures réelles
+# POLYGLOT 1.3.0 — mesures réelles
 
 Toutes les mesures ci-dessous ont été faites avec les **vrais modèles** (CTranslate2 4.9.2, INT8),
 pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **limité à 2 cœurs**
@@ -6,7 +6,58 @@ pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **l
 (i5 2 cœurs, AVX2). **Ce n'est pas le Mac de l'utilisateur** : les durées absolues y seront
 différentes (probablement plus longues). Les rapports entre moteurs sont plus fiables que les durées.
 
-## 0. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
+## 0. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
+
+FLORES-200 devtest, **200 phrases**, pipeline POLYGLOT 1.3 complet, beam 1 sauf mention, 2 cœurs AVX2.
+
+**Nouveaux moteurs anglais ↔ français (OPUS-MT tc-big, révisions figées)** :
+
+| Paire | tc-big chrF / BLEU | ancien OPUS chrF | NLLB 600M chrF | NLLB 1.3B chrF | tc-big car./s | ancien OPUS car./s |
+|---|---|---|---|---|---|---|
+| en→fr | **72,2** / 51,3 | 68,4 | 69,0 | 70,6 | 1 825 | 2 912 |
+| fr→en | 67,7 / 43,7 | 65,2 | 66,4 | **68,3** | 2 527 | 3 766 |
+
+**NLLB 1.3B (facultatif) face à NLLB 600M** (chrF ; vitesse 1.3B, car./s) :
+
+| Paire | 600M | 1.3B | car./s 1.3B |  | Paire | 600M | 1.3B | car./s 1.3B |
+|---|---|---|---|---|---|---|---|---|
+| de→fr | 60,3 | 62,5 | 431 | | fr→lin | 47,3 | 49,3 | 291 |
+| en→fr | 69,0 | 70,6 | 266 | | lin→fr | 45,8 | 48,3 | 303 |
+| fr→en | 66,4 | 68,3 | 443 | | fr→kon | 43,0 | 43,7 | 214 |
+| por→fr | 63,3 | 64,4 | 275 | | kon→fr | 40,7 | 43,2 | 292 |
+| fr→ita | 54,6 | 55,8 | 336 | | fr→swh | 52,6 | 54,4 | 373 |
+| fr→por | 59,3 | 60,4 | 425 | | swh→fr | 55,3 | 57,7 | 269 |
+
+NLLB 600M : 479–648 car./s sur les mêmes paires. RAM : 1.3B ≈ 3,4–3,6 Go (600M ≈ 1,7 Go).
+
+**NLLB 1.3B face aux moteurs spécialisés** (table `CHRF13` de `core.py`, chrF spécialiste / 1.3B) :
+de→fr 59,0 / **62,5** · fr→de 55,4 / 55,6 · en→fr **72,2** / 70,6 · fr→en 67,7 / **68,3** ·
+es→fr 55,6 / **59,0** · fr→es 52,3 / **53,4** · it→fr 59,5 / **60,7** · ar→fr 53,7 / **59,2** · fr→ar 48,2 / **49,9**.
+En mode Approfondi, le 1.3B n'est choisi que s'il gagne au moins 0,5 chrF (fr→de et en→fr restent au spécialiste,
+5 à 15 fois plus rapide).
+
+**Nombre d'hypothèses (de→fr)** : NLLB 1.3B beam 1 / 2 / 4 = 62,5 / 62,8 / 63,2 chrF à 431 / 291 / 165 car./s ;
+NLLB 600M beam 2 / 4 = 60,7 / 60,8 chrF à 645 / 344 car./s. Le 1.3B en beam 1 est donc à la fois plus précis
+et plus rapide que l'ancien mode Approfondi (600M beam 4).
+
+**Carte de vocabulaire latin (vmap) pour NLLB** : de→fr, 150 phrases : 27,9–28,1 s → 22,8 s (−19 %),
+chrF 59,3 identique. Activée seulement quand source et cible sont en alphabet latin : avec une source arabe,
+CTranslate2 4.9.2 plantait (IndexError) — trouvé pendant ces mesures, jamais publié ; un échec éventuel
+relance automatiquement la phrase sans carte (testé sur un texte allemand truffé de grec et de russe).
+
+**Indice de confiance** (score moyen du moteur par phrase) : corrélation de Spearman avec le chrF de la phrase
+0,42 (OPUS de→fr), 0,48 (NLLB de→fr), 0,49 (NLLB fr→lin). Les 10 % les moins sûres : 48,9 / 47,6 / 39,0 chrF
+contre 60,2 / 59,9 / 47,2 en moyenne. Le rapport liste les 5 % les moins sûres (« À relire en priorité »).
+
+**Livre complet (Steiner, de→fr, OPUS, cache vide)** : 111 s (bilingue : 107 s), RAM 0,45 Go, mêmes statistiques
+qu'en 1.2.0, contrôle structurel EPUB : 0 problème (normal et bilingue). Rendu bilingue vérifié visuellement.
+Typographie « possible , » corrigée : 23 occurrences dans ce livre, aussi dans les traductions déjà en cache.
+
+**Testés et non retenus** — OPUS-MT pour les langues africaines (chrF OPUS / NLLB 600M) :
+fr→lin 40,7 / 47,3 · lin→fr 31,0 / 45,8 · fr→kon 33,7 / 43,0 · kon→fr 24,0 / 40,7 ·
+fr→swc 41,3 / 52,6 (NLLB vers swh) · swc→fr 37,0 / 55,3.
+
+## 0 bis. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
 
 La 1.2.0 réunit la 1.1.1 publiée sur `main` (OCR Apple Vision, calibrage CPU, secours NLLB, éléments
 protégés) et le pipeline phrase par phrase, et ajoute les glossaires universels.
@@ -109,6 +160,8 @@ allemand → français), traduction complète du fichier, cache vide, beam 1.
 | ar→fr | 53,6 | **55,8** | 24,9 | 29,2 |
 | fr→ar | **47,8** | 46,2 | **28,5** | 26,3 |
 
+En→fr et fr→en : ancien moteur OPUS (1.2) ; depuis 1.3, tc-big (section 0).
+
 Sélection automatique (`core.engine_choice`) dérivée de ce tableau : Rapide/Automatique → moteur
 spécialisé ; Équilibré → spécialisé sauf si NLLB gagne plus de 0,5 chrF ; Approfondi → meilleur chrF.
 FLORES est un texte encyclopédique général : il ne mesure pas la terminologie ésotérique.
@@ -118,8 +171,7 @@ FLORES est un texte encyclopédique général : il ne mesure pas la terminologie
 - **Balises de substitution** pour garder l'italique : mesuré, peu fiable (OPUS 40/62 paragraphes
   intacts, NLLB 33/62, NLLB invente du texte). Remplacé par la relocalisation après traduction
   (61 % des mises en forme replacées sur le livre ; le texte n'est jamais perdu).
-- **Réduction du vocabulaire NLLB** (vmap) : la couche de sortie (256 000 jetons) pèse environ la moitié
-  du décodeur ; gain potentiel réel mais non encore mesuré, risque sur la qualité. Prochaine étape.
+- **Réduction du vocabulaire NLLB** (vmap) : mesurée et intégrée en 1.3.0 (voir section 0).
 - **ONNX Runtime / OpenVINO / Core ML / GPU Iris Plus** : nouvelle dépendance lourde (impossible à
   livrer par le système de mise à jour actuel), gain non démontré face à CTranslate2 INT8 + MKL sur CPU.
 - **fr→it, pt↔fr** : aucun modèle OPUS-MT CTranslate2 testable trouvé ; NLLB reste utilisé.
@@ -129,6 +181,6 @@ FLORES est un texte encyclopédique général : il ne mesure pas la terminologie
 ## Reproduire
 
 ```
-python -m unittest test_core test_engine test_workshop test_quality test_glossary test_updater   # sans modèle
+python -m unittest test_bilingual test_core test_engine test_workshop test_quality test_glossary test_updater   # sans modèle
 python -m unittest test_integration                                                 # vrais modèles
 ```

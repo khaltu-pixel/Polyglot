@@ -130,3 +130,24 @@ class Tests(unittest.TestCase):
    self.assertEqual(calls,[False,True])
    self.assertTrue(automatic_profile(path,'small',['sample'],measure,2))
    self.assertFalse(automatic_profile(path,'single',['sample']*24,measure,1))
+
+class VocabularyMap(unittest.TestCase):
+ def engine(self,d,fail):
+  class T(Translator):
+   def translate_batch(self,tokens,**kw):
+    self.vm.append(kw.get('use_vmap'))
+    if kw.get('use_vmap') and fail:raise IndexError('vector::_M_range_check')
+    return Translator.translate_batch(self,tokens,**kw)
+  e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn','arb_Arab','rus_Cyrl'];e.tok=Tokenizer();e.tr=T();e.tr.vm=[];e.vmap=True
+  return e
+ def test_latin_pairs_only_and_fallback(self):
+  with tempfile.TemporaryDirectory() as d:
+   e=self.engine(d,False)
+   self.assertEqual(e.translate_many(['Hallo Welt.'],'deu_Latn','fra_Latn',1),['HALLO WELT.']);self.assertEqual(e.tr.vm,[True])
+   e.translate_many(['Hallo.'],'arb_Arab','fra_Latn',1);e.translate_many(['Hallo zusammen.'],'deu_Latn','rus_Cyrl',1)
+   self.assertEqual(e.tr.vm,[True,False,False])
+   e=self.engine(d,True)                       # CTranslate2 failure with the map: same text, full vocabulary
+   self.assertEqual(e.translate_many(['Guten Tag.','Gute Nacht.'],'deu_Latn','fra_Latn',1),['GUTEN TAG.','GUTE NACHT.'])
+   self.assertEqual(e.tr.vm,[True,False]);self.assertEqual(e.stats['vmap_off'],1)
+
+if __name__=='__main__':unittest.main()

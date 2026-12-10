@@ -3,7 +3,7 @@ import hashlib, importlib.util, json, subprocess, tempfile, unittest
 from pathlib import Path
 import updater
 HERE=Path(__file__).resolve().parent
-OLD={'1.0.1':'8d068b59108973620da170745c96bee6bd13fcc9','1.1.1':'83ff61378186e3971288da9e80927dd844fb8fc4'}   # updaters installed on users' machines
+OLD={'1.0.1':'8d068b59108973620da170745c96bee6bd13fcc9','1.1.1':'83ff61378186e3971288da9e80927dd844fb8fc4','1.2.0':'0be0ed0bea415a3b117d5e904a7e4bf51b5ac4e5'}   # updaters installed on users' machines
 
 def manifest(files,version='9.9.9'):
  return {'version':version,'commit':'0'*40,'files':{f:hashlib.sha256((HERE/f).read_bytes()).hexdigest() for f in files}}
@@ -39,7 +39,7 @@ class Updater(unittest.TestCase):
     m=manifest(['core.py']);m['files'][evil]='0'*64
     with self.assertRaises(ValueError):updater.install(m,root)
  def test_release_installs_with_the_published_updaters(self):
-  """The real 1.0.1 and 1.1.1 updaters must accept the files listed in update-manifest.json."""
+  """The real 1.0.1, 1.1.1 and 1.2.0 updaters must accept the files listed in update-manifest.json."""
   for version,commit in OLD.items():
    with self.subTest(version):
     try:old=subprocess.run(['git','-C',str(HERE),'show',f'{commit}:updater.py'],capture_output=True,check=True).stdout

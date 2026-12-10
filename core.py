@@ -21,8 +21,9 @@ def bcp47(code):
 SPECIALISTS={
  ('deu_Latn','fra_Latn'):dict(dir='opus-de-fr',repo='michaelfeil/ct2fast-opus-mt-de-fr',rev='7c082816285d26d7b4a72a8f4b3777115a440499',size=155),
  ('fra_Latn','deu_Latn'):dict(dir='opus-fr-de',repo='michaelfeil/ct2fast-opus-mt-fr-de',rev='d96bf21d46ae169a1e095ae5fc9ec2733b1ba0d8',size=155),
- ('eng_Latn','fra_Latn'):dict(dir='opus-en-fr',repo='michaelfeil/ct2fast-opus-mt-en-fr',rev='55bcef18761227161433d86b81bbbcd9d813b429',size=153),
- ('fra_Latn','eng_Latn'):dict(dir='opus-fr-en',repo='michaelfeil/ct2fast-opus-mt-fr-en',rev='cb3b2d680bf35591a508d8479e2c99c44e281ef3',size=153),
+ # English<->French: OPUS-MT "tc-big" (larger, newer). FLORES chrF en->fr 72.2 vs 68.4 for the 1.1 model.
+ ('eng_Latn','fra_Latn'):dict(dir='opus-tcbig-en-fr',repo='craftwise/ct2-opus-mt-tc-big-en-fr-int8',rev='5a4bdbbc160d8e18c10e69109e990817f1177e33',size=227),
+ ('fra_Latn','eng_Latn'):dict(dir='opus-tcbig-fr-en',repo='craftwise/ct2-opus-mt-tc-big-fr-en-int8',rev='dacec816e21bc762da8191f38e6b185d167e3722',size=227),
  ('spa_Latn','fra_Latn'):dict(dir='opus-es-fr',repo='ooeoeo/opus-mt-es-fr-ct2-float16',rev='7d5b22e90d6df5cddf7c5e0b90af68630a04eb8d',size=171),
  ('fra_Latn','spa_Latn'):dict(dir='opus-fr-es',repo='ooeoeo/opus-mt-fr-es-ct2-float16',rev='9beae49a1d2785f0f316f2fb28af81d3099678a1',size=171),
  ('ita_Latn','fra_Latn'):dict(dir='opus-it-fr',repo='ooeoeo/opus-mt-it-fr-ct2-float16',rev='16ec9fa02b881c46a1f2db84c23d3ebd4dbd3af2',size=153),
@@ -30,6 +31,8 @@ SPECIALISTS={
  ('fra_Latn','arb_Arab'):dict(dir='opus-fr-ar',repo='ooeoeo/opus-mt-fr-ar-ct2-float16',rev='84c44f921026dc69478eac8b6fc55e975425360f',size=158,prefix='>>ara<<'),
 }
 # Not available as a tested CTranslate2 OPUS-MT model: fra->ita, por<->fra. NLLB handles them.
+# Measured and rejected (FLORES chrF far below NLLB): OPUS-MT fr<->ln, fr<->kg, fr<->swc (JW300 data).
+LEGACY_SPECIALISTS=['opus-en-fr','opus-fr-en']      # replaced in 1.3; the user may delete them
 OPUS_PAIR=('deu_Latn','fra_Latn')
 OPUS_REPO=SPECIALISTS[OPUS_PAIR]['repo']
 CACHE_VERSION='v4'   # v4: protected literals and glossary (v3 sentence level, v2 paragraph level)
@@ -40,6 +43,11 @@ def specialist_ready(root,pair):
 
 def installed_specialists(root):
  return {pair for pair in SPECIALISTS if specialist_ready(root,pair)}
+
+# Optional high-quality universal engine (NLLB-200 distilled 1.3B, same 200 languages and licence as the
+# 600M model). Measured +0.7 to +2.5 chrF over the 600M model on the 12 pairs tested, but ~1.5-2.5x slower and ~3.6 GB of RAM.
+NLLB13={'dir':'nllb-1.3b','repo':'OpenNMT/nllb-200-distilled-1.3B-ct2-int8','rev':'70f572adafa4794890ce7826156a4209717855af','size':1380}
+def nllb13_ready(root):return (Path(root)/'model'/NLLB13['dir']/'ready').is_file()
 
 def physical_cores():
  if platform.system()=='Darwin':
@@ -108,18 +116,31 @@ def hardware():
 
 # Measured quality, chrF on FLORES-200 devtest (300 sentences, beam 1, POLYGLOT 1.1 pipeline): (OPUS-MT, NLLB-600M).
 # Speed on the same text: OPUS-MT is 4.6x to 7.9x faster and needs ~0.45 GB of RAM instead of ~1.7 GB.
-CHRF={('deu_Latn','fra_Latn'):(59.7,60.5),('fra_Latn','deu_Latn'):(55.9,54.5),('eng_Latn','fra_Latn'):(68.1,68.6),
-      ('fra_Latn','eng_Latn'):(66.1,67.2),('spa_Latn','fra_Latn'):(55.9,56.5),('fra_Latn','spa_Latn'):(52.0,52.1),
+CHRF={('deu_Latn','fra_Latn'):(59.7,60.5),('fra_Latn','deu_Latn'):(55.9,54.5),('eng_Latn','fra_Latn'):(72.2,69.0),
+      ('fra_Latn','eng_Latn'):(67.7,66.4),('spa_Latn','fra_Latn'):(55.9,56.5),('fra_Latn','spa_Latn'):(52.0,52.1),
       ('ita_Latn','fra_Latn'):(59.4,59.4),('arb_Arab','fra_Latn'):(53.6,55.8),('fra_Latn','arb_Arab'):(47.8,46.2)}
+# English<->French since 1.3: OPUS-MT tc-big, 200 sentences (POLYGLOT 1.3 pipeline, beam 1).
+# (specialist, NLLB 1.3B), FLORES-200 devtest, 200 sentences, POLYGLOT 1.3 pipeline, beam 1. The 1.3B engine
+# is chosen in Approfondi only when it is at least 0.5 chrF better (the specialists are 5 to 15x faster).
+CHRF13={('deu_Latn','fra_Latn'):(59.0,62.5),('fra_Latn','deu_Latn'):(55.4,55.6),('eng_Latn','fra_Latn'):(72.2,70.6),
+        ('fra_Latn','eng_Latn'):(67.7,68.3),('spa_Latn','fra_Latn'):(55.6,59.0),('fra_Latn','spa_Latn'):(52.3,53.4),
+        ('ita_Latn','fra_Latn'):(59.5,60.7),('arb_Arab','fra_Latn'):(53.7,59.2),('fra_Latn','arb_Arab'):(48.2,49.9)}
 
-def engine_choice(src,dst,quality,installed,selection='Automatique'):
- """Return 'nllb' or 'opus'. `installed` is a set of installed pairs (a bool means de→fr only).
+def engine_choice(src,dst,quality,installed,selection='Automatique',big=False):
+ """Return 'nllb', 'opus' or 'nllb13'. `installed` is a set of installed pairs (a bool means de→fr only);
+ `big` tells whether the optional NLLB 1.3B engine is installed.
  Automatique/Rapide: the specialist. Équilibré: the specialist unless NLLB measured >0.5 chrF better.
- Approfondi: the best measured quality (tie -> specialist, much faster)."""
+ Approfondi: the best measured quality (tie -> the faster engine)."""
+ if selection=='NLLB 1.3B' and big:return 'nllb13'
  if selection=='NLLB':return 'nllb'
  pairs=({OPUS_PAIR} if installed else set()) if isinstance(installed,bool) else set(installed)
- if (src,dst) not in pairs:return 'nllb'
- if selection=='OPUS-MT' or quality in ('Automatique','Rapide'):return 'opus'
+ specialist=(src,dst) in pairs
+ if selection=='OPUS-MT' and specialist:return 'opus'
+ if quality=='Approfondi' and big:
+  # NLLB 1.3B beat NLLB 600M on every pair measured; against a specialist, the measured winner
+  return 'opus' if specialist and (src,dst) in CHRF13 and CHRF13[(src,dst)][0]>CHRF13[(src,dst)][1]-0.5 else 'nllb13'
+ if not specialist:return 'nllb'
+ if quality in ('Automatique','Rapide'):return 'opus'
  opus,nllb=CHRF.get((src,dst),(0,1))
  if quality=='Équilibré':return 'opus' if opus>=nllb-0.5 else 'nllb'
  return 'opus' if opus>=nllb else 'nllb'
@@ -192,6 +213,13 @@ _PUNCT_IN=str.maketrans({'„':'"','“':'"','”':'"','‟':'"','«':'"','»':'
 def model_input(s):return s.translate(_PUNCT_IN)
 _QUOTES={'fra':('«\u00a0','\u00a0»'),'spa':('«','»'),'ita':('«','»'),'por':('«','»'),'deu':('„','“'),'eng':('“','”'),'nld':('“','”')}
 _CLITIC=r'(?:ce|ci|là|il|ils|elle|elles|on|je|tu|nous|vous|le|la|les|lui|leur|moi|toi|y|en|t|même|mêmes|être|à|dire|vis|delà|dessus|dessous|bas|haut|uns|unes)'
+def quote_comma(out,dst):
+ """'possible ,\xa0» mais' (stored by 1.2 in the cache) -> 'possible\xa0», mais'."""
+ if dst[:3] in _QUOTES and dst[:3]!='eng' and ',' in out:      # English keeps “yes,” (comma inside)
+  c=_QUOTES[dst[:3]][1]
+  out=re.sub(r'(?<=[\w.)])\s*,\s*'+re.escape(c.strip())+r'(?=\s|$)',c+',',out)
+ return out
+
 def restore_typography(src,out,dst):
  lang=dst[:3]
  if lang=='fra' and not re.search(r'[-–—‐‑]',src):
@@ -199,6 +227,7 @@ def restore_typography(src,out,dst):
  if re.search(r'[–—]',src):out=re.sub(r'(?<=\S) - (?=\S)',' – ',out)
  if re.search(r'[„“”«»]',src) and lang in _QUOTES:
   o,c=_QUOTES[lang]
+  if lang!='eng':out=re.sub(r'(?<=[\w.)])\s*,\s*"(?=\s|$)','",',out)     # 'possible ," mais' -> 'possible », mais'
   out=re.sub(r'(^|(?<=[\s(\[]))"\s*',lambda m:m.group(1)+o,out)    # opening: start or after space
   out=re.sub(r'\s*"',c,out)                                          # remaining: closing
  return out
@@ -237,7 +266,7 @@ class Interrupted(Exception):
 # (measured with OPUS-MT and NLLB: 16/16), then put back verbatim. If a code is
 # lost, the sentence is translated in fragments around the literal instead.
 # ---------------------------------------------------------------------------
-PROTECTED=re.compile(r'https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<![\w+])[A-Za-zÀ-ÖØ-öø-ÿ]{2,}(?:\+[A-Za-zÀ-ÖØ-öø-ÿ]{2,})+(?![\w+])|\b[A-Z]{1,6}[-_]\d+[A-Za-z0-9_-]*\b|\b(?:ISBN|DOI)\s*[: ]\s*[\w./-]+|(?<![\w-])[A-ZÀ-ÖØ-Þ](?:[-–][A-ZÀ-ÖØ-Þ])+(?![\w-])',re.UNICODE)
+PROTECTED=re.compile(r'https?://(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?\]}»“”„"\'’]|\([^\s<>()]*\))|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<![\w+])[A-Za-zÀ-ÖØ-öø-ÿ]{2,}(?:\+[A-Za-zÀ-ÖØ-öø-ÿ]{2,})+(?![\w+])|\b[A-Z]{1,6}[-_]\d+[A-Za-z0-9_-]*\b|\b(?:ISBN|DOI)\s*[: ]\s*[\w./-]+|(?<![\w-])[A-ZÀ-ÖØ-Þ](?:[-–][A-ZÀ-ÖØ-Þ])+(?![\w-])',re.UNICODE)
 PAGE_MARK=re.compile(r'\[PAGE \d+ — [^\]\n]*\]')
 
 def clean_source(s):
@@ -323,6 +352,27 @@ def write_glossary(entries):
  for e in entries:w.writerow([e.get(k,'') or '' for k in GLOSSARY_FIELDS])
  return b.getvalue().encode('utf-8')
 
+def ensure_vmap(model):
+ """NLLB output restricted to Latin-script tokens when the target language is written in Latin script
+ (CTranslate2 vocabulary map). The output layer has 256 000 entries; 143 000 remain. Non-Latin tokens
+ present in the source stay allowed (Greek or Cyrillic quotations are kept). Measured: 19-20 % faster,
+ same chrF on FLORES. Built locally from the installed vocabulary; nothing is downloaded."""
+ path=Path(model)/'vmap.txt'
+ if path.is_file():return True
+ try:
+  voc=json.loads((Path(model)/'shared_vocabulary.json').read_text(encoding='utf-8'))
+  def latin(t):
+   return all(c.isascii() or not c.isalpha() or 'LATIN' in unicodedata.name(c,'') for c in t.replace('▁',''))
+  lang=re.compile(r'[a-z]{3}_[A-Z][a-z]{3}')
+  keep=[t for t in voc if latin(t) and not lang.fullmatch(t)]
+  other=[t for t in voc if not latin(t) and not lang.fullmatch(t) and '\t' not in t and t.strip()]
+  tmp=path.with_suffix('.tmp')
+  with open(tmp,'w',encoding='utf-8') as f:
+   f.write('\t'+' '.join(keep)+'\n')
+   for t in other:f.write(t+'\t'+t+'\n')
+  os.replace(tmp,path);return True
+ except (OSError,ValueError):return False
+
 class Engine:
  def __init__(self,model,cache,kind="nllb",threads=None,pair=None,parallel=False):
   import ctranslate2
@@ -338,7 +388,9 @@ class Engine:
   else:
    self.tok=AutoTokenizer.from_pretrained(str(model),local_files_only=True)
    self.codes=sorted(x for x in self.tok.get_vocab() if re.fullmatch(r'[a-z]{3}_[A-Z][a-z]{3}',x))
-   self.engine_id='nllb'
+   # 'model' is the 600M engine (cache ids unchanged since 1.0); any other folder (nllb-1.3b) gets its own id
+   self.engine_id='nllb' if Path(model).name=='model' else 'nllb-'+re.sub(r'^nllb-','',Path(model).name)
+   self.vmap=ensure_vmap(model)
   self.threads=threads or min(8,physical_cores())
   # parallel: two decoding workers sharing the cores (chosen by automatic_profile, measured per machine)
   self.workers=min(2,self.threads) if parallel and self.threads%2==0 else 1
@@ -369,6 +421,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  limit=240 if kind=='opus' else 400          # source tokens per model call
  hard=480 if kind=='opus' else 768           # Marian: 512 positions; NLLB: 1024
  eos=getattr(self.tok,'eos_token','</s>')
+ # Latin-script source and target only: CTranslate2 4.x fails (IndexError) when many non-Latin source
+ # tokens enlarge the map (measured on Arabic). A failure still falls back to the full vocabulary below.
+ vmap=[bool(getattr(self,'vmap',False)) and dst.endswith('_Latn') and src.endswith('_Latn')]
  workers=getattr(self,'workers',1)
  entries=getattr(self,'glossary',None)
  rules=glossary_rules(entries,src,dst,lower_words(texts) if entries else None)
@@ -386,13 +441,18 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   a,b=s[:cut].strip(),s[cut:].strip()
   return (a,b) if a and b else None
  def infer(toks,b=None,max_len=None,**extra):
-  opts={'target_prefix':[[dst]]*len(toks)} if kind=='nllb' else {}
+  opts={'target_prefix':[[dst]]*len(toks),'use_vmap':vmap[0]} if kind=='nllb' else {}
   # Output budget follows the input: a degenerate loop stops early instead of running to the limit.
   max_len=max_len or min(hard,3*max(len(t) for t in toks)+20)
   perf['inference_calls']+=1;perf['model_segments']+=len(toks);t0=time.perf_counter()
-  try:res=self.tr.translate_batch(toks,beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,return_end_token=True,max_batch_size=512 if workers>1 else 2048,batch_type='tokens',**opts,**extra)
+  def call():return self.tr.translate_batch(toks,beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,return_end_token=True,return_scores=True,max_batch_size=512 if workers>1 else 2048,batch_type='tokens',**opts,**extra)
+  try:
+   try:res=call()
+   except (IndexError,RuntimeError) as ex:
+    if not opts.get('use_vmap') or 'position' in str(ex).lower():raise
+    vmap[0]=opts['use_vmap']=False;perf['vmap_off']=perf.get('vmap_off',0)+1;res=call()
   finally:perf['inference_seconds']+=time.perf_counter()-t0
-  outs=[]
+  outs=[];last_scores[:]=[(getattr(r,'scores',None) or [None])[0] for r in res]
   for r in res:
    h=list(r.hypotheses[0])
    if kind=='nllb' and h and h[0]==dst:h=h[1:]
@@ -443,7 +503,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   out,ended=safe_infer([tokens(s)])[0]
   p=quality_problem(s,out,ended)
   return out if p is None else repair(s,out,p,depth)
- meta={}
+ meta={};last_scores=[];conf={}
  def prepare(u):
   """Masked model input, literal table, translated glossary rules and cache signature of a unit."""
   spans=[(m.start(),m.end()) for m in PROTECTED.finditer(u)]
@@ -537,16 +597,17 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    out.append(('model',units))
   out.append(('copy',tail))
   return out
- outputs=[None]*len(texts);done=0
+ outputs=[None]*len(texts);done=0;plans_all={}
  capacity,budget=(128,4096) if workers>1 else (64,2048)
  with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
+  db.execute('create table if not exists confidence(k text primary key,s real)')
   for start in range(0,len(texts),256):
    chunk=texts[start:start+256];plans={};values={};pending={}
    for i,s in enumerate(chunk):
     if not s.strip():outputs[start+i]=s;done+=1;continue
     if s in plans:continue
-    plans[s]=plan(s)
+    plans[s]=plans_all[s]=plan(s)
     for kind_,item in plans[s]:
      if kind_!='model':continue
      for u in item:
@@ -556,7 +617,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
        values[u]=finish_unit(u,masked);continue                      # only literals / kept terms
       hit=db.execute('select v from translations where k=?',(key(u),)).fetchone()
       if hit:
-       values[u]=hit[0];stats['cache']+=1;perf['cache_hits']+=1
+       values[u]=quote_comma(hit[0],dst);stats['cache']+=1;perf['cache_hits']+=1
+       sc=db.execute('select s from confidence where k=?',(key(u),)).fetchone()
+       if sc and sc[0] is not None:conf[u]=sc[0]
        trules=meta[u][2]                      # glossary report also covers sentences from the cache
        if trules:
         missing=[r for r in trules if not term_present(hit[0],r['target'])]
@@ -582,19 +645,28 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
      batch.append(ordered.pop(0));size+=n
     results=safe_infer([pending[u] for u in batch])
     if len(results)!=len(batch):raise ValueError('Lot incomplet')
-    store=[]
-    for u,(out,ended) in zip(batch,results):
+    scores=list(last_scores) if len(last_scores)==len(batch) else [None]*len(batch)
+    store=[];store_conf=[]
+    for u,(out,ended),score in zip(batch,results,scores):
      stats['phrases']+=1
      before=state.copy();masked=meta[u][0]
      p=quality_problem(masked,out,ended)
+     if p is None and score is not None:conf[u]=score;store_conf.append((key(u),score))
      values[u]=finish_unit(u,out if p is None else repair(masked,out,p))
      if state['lost']>before['lost']:self.untranslated.append(u)
      if state['fallback']>before['fallback']:self.recovered.append(u)
      if state['nocache']==before['nocache']:store.append((key(u),values[u]))
-    db.executemany('insert or replace into translations values (?,?)',store);db.commit()
+    db.executemany('insert or replace into translations values (?,?)',store)
+    db.executemany('insert or replace into confidence values (?,?)',[x for x in store_conf if x[0] in dict(store)]);db.commit()
     finish();progress(done,len(texts))
    finish();progress(done,len(texts))
  stats['segments']+=len(texts)
+ # Model confidence (mean log-probability per sentence; lowest of the segment's sentences). Measured on
+ # FLORES: Spearman 0.42-0.49 with sentence chrF; the 10 % least confident score ~11 chrF lower.
+ seg=report.setdefault('confiance',{})
+ for s_,p_ in plans_all.items():
+  cs=[conf[u] for k,item in p_ if k=='model' for u in item if u in conf]
+  if cs:seg[s_]=round(min(cs),3)
  self.quality_warnings=[{'source':i['source'],'reason':i['type']} for i in report['issues'][first_issue:]]
  return outputs
 
@@ -785,7 +857,34 @@ def _serialize(tree):
  """Serialize the whole document, keeping the XML declaration and the DOCTYPE."""
  return etree.tostring(tree.getroottree(),encoding='UTF-8',xml_declaration=True)
 
-def epub(data,fn,dst,stats=None):
+BLOCKS={'p','h1','h2','h3','h4','h5','h6','li','dt','dd','blockquote','figcaption','caption','td','th','div','pre'}
+def bilingual_originals(root,vocab=XHTML_VOCAB):
+ """Leaf text blocks (no block inside) to show in both languages, with a copy of the original.
+ Navigation (table of contents) and non-translated parts are left single."""
+ out=[]
+ for el in root.iter():
+  name=_local(el)
+  if name not in BLOCKS or name=='pre' or _blocked(el,vocab):continue
+  if any(_local(a)=='nav' for a in el.iterancestors()):continue
+  if any(_local(d) in BLOCKS for d in el.iterdescendants()):continue
+  if not _has_letters(''.join(el.itertext())):continue
+  out.append((el,copy.deepcopy(el)))
+ return out
+
+def insert_originals(pairs,src):
+ """Original first, then the translation. Copies lose their ids (ids must stay unique)."""
+ for el,orig in pairs:
+  for x in orig.iter():
+   if isinstance(x.tag,str):
+    for a in ('id','{http://www.w3.org/XML/1998/namespace}id'):x.attrib.pop(a,None)
+  orig.set('class',(orig.get('class','')+' polyglot-original').strip())
+  orig.set('{http://www.w3.org/XML/1998/namespace}lang',bcp47(src))
+  orig.set('lang',bcp47(src))
+  orig.set('style',(orig.get('style','').rstrip('; ')+'; ' if orig.get('style') else '')+'opacity:0.62')
+  orig.tail=None
+  el.addprevious(orig)
+
+def epub(data,fn,dst,stats=None,src_lang=None,bilingual=False):
  out=io.BytesIO(); parser=etree.XMLParser(resolve_entities=False,no_network=True)
  with zipfile.ZipFile(io.BytesIO(data)) as src,zipfile.ZipFile(out,'w') as dest:
   if src.read('mimetype').strip()!=b'application/epub+zip':raise ValueError('EPUB invalide')
@@ -805,7 +904,9 @@ def epub(data,fn,dst,stats=None):
       if tag in ('title','description') and _has_letters(node.text):node.text=_wrap(node.text,fn)
       if tag=='language':node.text=lang
     else:
+     pairs=bilingual_originals(tree) if bilingual and src_lang and _local(tree)=='html' else []
      translate_tree(tree,fn,stats=stats)
+     if pairs:insert_originals(pairs,src_lang)
      if _local(tree)=='html':tree.set('{http://www.w3.org/XML/1998/namespace}lang',lang);tree.set('lang',lang)
     raw=_serialize(tree)
    dest.writestr(info,raw)
@@ -926,15 +1027,20 @@ def paragraphs(text,fn):
  parts=re.split(r'(\n[ \t]*\n\s*)',text)
  return ''.join(p if i%2 or not p.strip() or PAGE_MARK.fullmatch(p.strip()) else fn(p) for i,p in enumerate(parts))
 
+def dehyphenate(text):
+ """PDF line-end hyphenation: "Ver-\nbindung" -> "Verbindung". A hyphen followed by a capital
+ (Nord-\nSüd, Goethe-\nHaus) or by "und"/"oder"/"and" (Ein- und Ausgang) is a real hyphen and is kept."""
+ return re.sub(r'(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_A-ZÀ-ÖØ-Þ])(?!(?:und|oder|and|or|et|ou|y|e)\b)','',text)
+
 def pdf_document(data,ocr=False,src_lang='eng_Latn'):
  """PDF -> plain text, one block per page; pages that could not be read are marked, never dropped."""
  pages,notices=pdf_pages(data,ocr,src_lang)
  unread={n['page'] for n in notices if n['status']=='unread'}
- text='\n\n'.join(t if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages)
+ text='\n\n'.join(dehyphenate(t) if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages)
  return text,notices
 
-def process(data,ext,fn,dst,ocr=False,stats=None):
- if ext=='.epub':return epub(data,fn,dst,stats),'.epub'
+def process(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False):
+ if ext=='.epub':return epub(data,fn,dst,stats,src,bilingual),'.epub'
  if ext=='.pdf':return paragraphs(pdf_document(data,ocr)[0],fn).encode(),'.txt'
  if ext=='.txt':return paragraphs(data.decode('utf-8-sig'),fn).encode(),'.txt'
  raise ValueError('Format non pris en charge')

@@ -2,6 +2,7 @@
   python setup_model.py                                   NLLB-200 (universal engine)
   python setup_model.py --specialist deu_Latn fra_Latn    one specialised OPUS-MT engine
   python setup_model.py --opus                            German -> French (kept for compatibility)
+  python setup_model.py --nllb13                          NLLB-200 1.3B (optional, higher quality, ~1.4 GB, ~3.6 GB RAM)
 A specialised model is marked ready only after a real test translation succeeded."""
 from pathlib import Path
 import os,sys
@@ -27,6 +28,20 @@ def specialist(src,dst):
  if not out.strip():sys.exit('Test de traduction vide : moteur non validé')
  (target/'ready').write_text(spec['rev'])
 
+def nllb13():
+ from core import Engine,NLLB13
+ target=root/'model'/NLLB13['dir']
+ print(f"Téléchargement {NLLB13['repo']} (~{NLLB13['size']} Mo)…",flush=True)
+ snapshot_download(NLLB13['repo'],revision=NLLB13['rev'],local_dir=target,allow_patterns=['*.json','model.bin'],max_workers=2)
+ print('Chargement du moteur (préparation du vocabulaire latin)…',flush=True)
+ e=Engine(target,root/'cache.sqlite3','nllb',2)
+ out=e.translate('Das Buch liegt auf dem Tisch.','deu_Latn','fra_Latn',1)
+ print('Test :',out,flush=True)
+ if not out.strip() or e.untranslated:sys.exit('Test de traduction vide : moteur non validé')
+ (target/'ready').write_text(NLLB13['rev'])
+
+if '--nllb13' in sys.argv:
+ nllb13();sys.exit(0)
 if '--specialist' in sys.argv:
  i=sys.argv.index('--specialist');specialist(sys.argv[i+1],sys.argv[i+2]);sys.exit(0)
 if '--opus' in sys.argv:
