@@ -28,6 +28,24 @@ class Updater(unittest.TestCase):
    self.assertTrue((root/'test_core.py').is_file())                     # new file accepted
    self.assertEqual((root/'model/model.bin').read_text(),'MODEL');self.assertEqual((root/'cache.sqlite3').read_text(),'CACHE')
    self.assertEqual((root/'.update-backup/core.py').read_text(),'old core.py')
+ def test_second_github_host(self):
+  """raw.githubusercontent.com blocked ('No route to host' on a user's Mac): api.github.com serves the file."""
+  import urllib.request,io
+  seen=[]
+  def fake_urlopen(req,timeout=None):
+   url=req.full_url;seen.append(url)
+   if 'raw.githubusercontent.com' in url:raise OSError(65,'No route to host')
+   self.assertEqual(req.get_header('Accept'),'application/vnd.github.raw')
+   return io.BytesIO(b'DATA')
+  real=urllib.request.urlopen;urllib.request.urlopen=fake_urlopen
+  try:
+   import importlib;u=importlib.reload(updater)
+   self.assertEqual(u.get('core.py','a'*40),b'DATA')
+   self.assertIn('api.github.com/repos/khaltu-pixel/Polyglot/contents/core.py?ref='+'a'*40,seen[1])
+   def down(req,timeout=None):raise OSError(65,'No route to host')
+   urllib.request.urlopen=down
+   with self.assertRaises(OSError):u.get('core.py')
+  finally:urllib.request.urlopen=real;importlib.reload(updater)
  def test_integrity_and_paths(self):
   d,root=self.install_dir()
   with d:

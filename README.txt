@@ -15,6 +15,10 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
 
+POLYGLOT 1.3.2 — mise à jour possible même si raw.githubusercontent.com est bloqué
+- Si le réseau bloque raw.githubusercontent.com (« No route to host »), la mise à jour passe par api.github.com. Chaque fichier reste vérifié par son empreinte SHA-256.
+- Mise à jour depuis le Terminal, si le bouton échoue : dans le dossier de POLYGLOT, .venv/bin/python updater.py
+
 POLYGLOT 1.3.1 — moteurs accélérés et plus justes
 - Plus rapide, même qualité (FLORES, écarts ≤ 0,13 chrF) : lots de 128 phrases au lieu de 64, passes de 1 024 segments, tokenisation mémorisée, décodage du texte 4 à 15 fois plus rapide (sortie identique). Livre complet allemand → français : NLLB 527 s → 451 s (−14,5 % ; −27 % depuis la 1.2.0), OPUS 107–111 s → 97–102 s. RAM : +0,05 à +0,09 Go.
 - Contrôle des nombres plus juste : « 11:35 pm » → « 23h35 », « 1200 GMT » → « 12h00 », « about 40 » → « une quarantaine » ne sont plus pris pour des erreurs. Moins de retraductions inutiles (tc-big anglais → français : 9 → 3 reprises, −11 % de temps) et moins de phrases signalées à tort. Une vraie omission (« 15 miles » disparu) reste signalée.

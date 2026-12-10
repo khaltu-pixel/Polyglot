@@ -3,14 +3,23 @@ Local data is never touched: model/, cache.sqlite3, .venv/, jobs/, traductions/.
 import hashlib,json,os,re,shutil,tempfile,urllib.request
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-VERSION='1.3.1'
+VERSION='1.3.2'
 BASE='https://raw.githubusercontent.com/khaltu-pixel/Polyglot/'
 # Application files only. New top-level modules and assets may be added by later versions.
 ALLOWED=re.compile(r'[a-z][a-z0-9_]*\.py|assets/[A-Za-z0-9_.-]+\.(css|jpg|png|svg)|README\.txt')
 PROTECTED=('model','.venv','jobs','traductions','cache.sqlite3','.update-backup')
+API='https://api.github.com/repos/khaltu-pixel/Polyglot/contents/'
 def get(path,ref='main'):
- with urllib.request.urlopen(BASE+ref+'/'+path,timeout=10) as r:
-  return r.read(8_000_001)
+ """Same file from two GitHub hosts: some networks block raw.githubusercontent.com ("No route to host")
+ while api.github.com works. Integrity does not depend on the host: every file is checked by SHA-256."""
+ errors=[]
+ for url,headers in ((BASE+ref+'/'+path,{}),
+                     (API+path+'?ref='+ref,{'Accept':'application/vnd.github.raw','User-Agent':'polyglot-updater'})):
+  try:
+   with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=15) as r:
+    return r.read(8_000_001)
+  except Exception as ex:errors.append(f"{url.split('/')[2]} : {getattr(ex,'reason',ex)}")
+ raise OSError('GitHub injoignable — '+' ; '.join(errors)+'. Vérifiez la connexion, un VPN ou un bloqueur.')
 def version(v):
  if not re.fullmatch(r'\d+\.\d+\.\d+',v):raise ValueError('Version invalide')
  return tuple(map(int,v.split('.')))
@@ -49,3 +58,16 @@ def install(m,root=ROOT):
   saved=root/'.update-backup'
   if saved.exists():shutil.rmtree(saved)
   if backup.exists():shutil.copytree(backup,saved)
+
+if __name__=='__main__':
+ # Manual update from a terminal:  python updater.py [application folder]
+ # (with a folder, the version compared is the one installed there, not this file's)
+ import sys
+ root=Path(sys.argv[1]).expanduser().resolve() if len(sys.argv)>1 else ROOT
+ if not (root/'app.py').is_file() or not (root/'core.py').is_file():sys.exit('Dossier POLYGLOT introuvable : '+str(root))
+ found=re.search(r"^VERSION='([0-9.]+)'",(root/'updater.py').read_text(encoding='utf-8'),re.M)
+ VERSION=found.group(1) if found else '0.0.0'
+ m=check()
+ if not m:print('POLYGLOT est à jour ('+VERSION+').')
+ else:
+  install(m,root);print('POLYGLOT '+VERSION+' → '+m['version']+' installé dans '+str(root)+'. Relancez l’application.')
