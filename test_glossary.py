@@ -88,7 +88,7 @@ class Enforcement(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    tr=Upper(lambda s:s.upper().replace('ICH','je'));e=engine(d,tr,[{'source':'Ich','cible':'Moi'}])
    texts=['Ich glaube das.','Das Ich denkt.','Er sagte: Ich komme.','„Ich nenne das frei.“','Dann sage ich es.']
-   self.assertEqual(e.translate_many(texts,'deu_Latn','fra_Latn')[:4],['je GLAUBE DAS.','DAS MOI DENKT.','ER SAGTE: je KOMME.','«\u00a0je NENNE DAS FREI.\u00a0»'])
+   self.assertEqual(e.translate_many(texts,'deu_Latn','fra_Latn')[:4],['je GLAUBE DAS.','DAS MOI DENKT.','ER SAGTE\u00a0: je KOMME.','«\u00a0je NENNE DAS FREI.\u00a0»'])
    # never written in lower case in the document: the capital is not ambiguous
    e.glossary=[{'source':'Wille','cible':'vouloir'}]
    self.assertEqual(e.translate_many(['Wille ist frei.'],'deu_Latn','fra_Latn')[0],'VOULOIR IST FREI.')

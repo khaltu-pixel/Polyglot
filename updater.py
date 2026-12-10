@@ -3,7 +3,7 @@ Local data is never touched: model/, cache.sqlite3, .venv/, jobs/, traductions/.
 import hashlib,json,os,re,shutil,tempfile,urllib.request
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-VERSION='1.3.0'
+VERSION='1.3.1'
 BASE='https://raw.githubusercontent.com/khaltu-pixel/Polyglot/'
 # Application files only. New top-level modules and assets may be added by later versions.
 ALLOWED=re.compile(r'[a-z][a-z0-9_]*\.py|assets/[A-Za-z0-9_.-]+\.(css|jpg|png|svg)|README\.txt')

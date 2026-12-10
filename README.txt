@@ -15,6 +15,13 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
 
+POLYGLOT 1.3.1 — moteurs accélérés et plus justes
+- Plus rapide, même qualité (FLORES, écarts ≤ 0,13 chrF) : lots de 128 phrases au lieu de 64, passes de 1 024 segments, tokenisation mémorisée, décodage du texte 4 à 15 fois plus rapide (sortie identique). Livre complet allemand → français : NLLB 527 s → 451 s (−14,5 % ; −27 % depuis la 1.2.0), OPUS 107–111 s → 97–102 s. RAM : +0,05 à +0,09 Go.
+- Contrôle des nombres plus juste : « 11:35 pm » → « 23h35 », « 1200 GMT » → « 12h00 », « about 40 » → « une quarantaine » ne sont plus pris pour des erreurs. Moins de retraductions inutiles (tc-big anglais → français : 9 → 3 reprises, −11 % de temps) et moins de phrases signalées à tort. Une vraie omission (« 15 miles » disparu) reste signalée.
+- Typographie française : espace insécable avant : ; ! ? (« Il a dit : »), y compris pour les traductions déjà en cache ; les heures (10:30) et adresses web ne sont pas touchées.
+- Une reprise de phrase n'a plus droit à la longueur maximale que si la première réponse était tronquée : une boucle s'arrête plus tôt.
+- Mesurés et non retenus : plus d'hypothèses ou pénalités (répétition, longueur) pour OPUS (≤ +0,5 chrF pour 2 fois plus de temps), décodage MBR (+0,7 chrF mais 2,3 fois plus lent), combinaison OPUS + NLLB par consensus (−0,1 à +1,0 chrF selon la paire, deux modèles en mémoire), option GEMM « packed » de CTranslate2 (résultats contradictoires).
+
 POLYGLOT 1.3.0 — moteurs plus précis, version bilingue, phrases à relire
 Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, cpu-profiles.json, glossaires/ sont conservés. Aucune nouvelle dépendance.
 - Anglais ↔ français : nouveaux moteurs OPUS-MT « tc-big » (~230 Mo chacun), nettement plus précis (chrF 72,2 au lieu de 68,4 en anglais → français ; 67,7 au lieu de 65,2 en français → anglais), un peu plus lents mais encore 3 à 4 fois plus rapides que NLLB. À installer depuis la bibliothèque ; les anciens moteurs anglais peuvent y être supprimés.

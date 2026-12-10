@@ -1,4 +1,4 @@
-# POLYGLOT 1.3.0 — mesures réelles
+# POLYGLOT 1.3.1 — mesures réelles
 
 Toutes les mesures ci-dessous ont été faites avec les **vrais modèles** (CTranslate2 4.9.2, INT8),
 pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **limité à 2 cœurs**
@@ -6,7 +6,49 @@ pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **l
 (i5 2 cœurs, AVX2). **Ce n'est pas le Mac de l'utilisateur** : les durées absolues y seront
 différentes (probablement plus longues). Les rapports entre moteurs sont plus fiables que les durées.
 
-## 0. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
+## 0. Nouveautés 1.3.1 — moteurs accélérés (mêmes conditions, vrais modèles)
+
+**Livre complet (Steiner, de→fr, cache vide)** :
+
+| Moteur | 1.2.0 | 1.3.0 | 1.3.1 | RAM 1.3.1 | Contrôle EPUB |
+|---|---|---|---|---|---|
+| NLLB 600M | 618 s | 527 s | **451 s** | 1,81 Go | 0 problème |
+| OPUS de→fr | 113–116 s | 107–111 s | **97–102 s** | 0,47–0,50 Go | 0 problème |
+
+NLLB : les deux versions 1.3 mesurées l'une après l'autre dans la même session (autre calcul sur les deux autres cœurs).
+Reprises NLLB 36 → 34, phrases signalées 16 → 14 ; OPUS 22 → 20 et 30 → 29.
+
+**Taille des lots** (FLORES de→fr, 400 phrases, secondes) :
+
+| phrases / jetons par appel | OPUS | NLLB | RAM NLLB |
+|---|---|---|---|
+| 16 / 512 | 27,0 | 123,2 | — |
+| 32 / 1024 | 19,0 | 82,6 | — |
+| 64 / 2048 (1.3.0) | 17,0–18,5 | 78,1–79,0 | 1,78 Go |
+| **128 / 4096 (1.3.1)** | 16,2 | 73,4–74,5 | 1,75 Go |
+| 256 / 8192 | 15,7 | 73,9 | 1,74 Go |
+
+Passes de 1 024 segments au lieu de 256 (livre OPUS) : 101,9–104,9 s → 96,9–98,1 s.
+
+**Non-régression qualité** (FLORES devtest 200 phrases, chrF 1.3.0 → 1.3.1) : OPUS de→fr 59,0 → 59,13 ·
+tc-big en→fr 72,2 → 72,14 · tc-big fr→en 67,7 → 67,67 · NLLB de→fr 60,3 → 60,26 · NLLB fr→lin 47,3 → 47,4 ·
+NLLB ar→fr 55,93 (CHRF 300 phrases 1.1 : 55,8). Temps : OPUS de→fr 9,5 → 8,1 s, tc-big en→fr 15,3 → 12,9 s.
+
+**Contrôle des nombres** : sur tc-big en→fr, 9 reprises dont 8 fausses alertes (heures 12 h → 24 h, « 1200 GMT »,
+nombres ronds en lettres) → 3 reprises.
+
+**Pistes mesurées et non retenues** (FLORES 200 phrases, chrF) :
+
+| Piste | de→fr | fr→de | en→fr | Coût |
+|---|---|---|---|---|
+| OPUS beam 1 / 2 / 4 | 59,07 / 59,06 / 59,57 | 55,40 / 55,91 / 56,19 | 72,23 / 72,18 / 72,03 (tc-big) | ×1,2 / ×2 |
+| repetition_penalty 1,1 | 58,79 | 55,45 | 71,87 | — |
+| no_repeat_ngram_size 4 | 59,03 | 55,39 | 72,18 | — |
+| MBR (4 / 8 hypothèses, OPUS) | 59,77 / 59,60 | — | 71,76 / 72,07 | ×2,3 / ×4,6 |
+| MBR OPUS 4 + NLLB 4 | 61,12 (NLLB b4 : 60,48) | 57,06 (OPUS b4 : 56,10) | 71,95 (tc-big b4 : 72,05) | 2 modèles, ≈ NLLB b4 |
+| CT2_USE_EXPERIMENTAL_PACKED_GEMM | OPUS −5 %, NLLB +4 % de temps | | | |
+
+## 0 bis. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
 
 FLORES-200 devtest, **200 phrases**, pipeline POLYGLOT 1.3 complet, beam 1 sauf mention, 2 cœurs AVX2.
 
@@ -57,7 +99,7 @@ Typographie « possible , » corrigée : 23 occurrences dans ce livre, aussi dan
 fr→lin 40,7 / 47,3 · lin→fr 31,0 / 45,8 · fr→kon 33,7 / 43,0 · kon→fr 24,0 / 40,7 ·
 fr→swc 41,3 / 52,6 (NLLB vers swh) · swc→fr 37,0 / 55,3.
 
-## 0 bis. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
+## 0 ter. Nouveautés 1.2.0 (mêmes conditions, vrais modèles)
 
 La 1.2.0 réunit la 1.1.1 publiée sur `main` (OCR Apple Vision, calibrage CPU, secours NLLB, éléments
 protégés) et le pipeline phrase par phrase, et ajoute les glossaires universels.

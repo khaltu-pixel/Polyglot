@@ -55,10 +55,12 @@ class Guards(unittest.TestCase):
  def test_typography(self):
   self.assertEqual(model_input('„Ja“ – »nein«'),'"Ja" - "nein"')
   self.assertEqual(restore_typography('„Der Mensch“ – sagt er.','"L\'homme" - dit-il.','fra_Latn'),'« L\'homme » – dit-il.')
-  self.assertEqual(restore_typography('Ist das so?','Est - ce ainsi?','fra_Latn'),'Est-ce ainsi?')
+  self.assertEqual(restore_typography('Ist das so?','Est - ce ainsi?','fra_Latn'),'Est-ce ainsi\xa0?')
   self.assertEqual(restore_typography('A - B','A - ce','fra_Latn'),'A - ce')
   self.assertEqual(restore_typography('nicht „den einzig möglichen“ Weg','vérité "la seule voie possible ," mais','fra_Latn'),'vérité «\xa0la seule voie possible\xa0», mais')   # book, 1.3
   self.assertEqual(restore_typography('„Ja“, sagt er.','"Yes," he said.','eng_Latn'),'“Yes,” he said.')
+  self.assertEqual(restore_typography('x','Il a dit: oui. Pourquoi? À 10:30, voir https://a.fr/b:c','fra_Latn'),'Il a dit\xa0: oui. Pourquoi\xa0? À 10:30, voir https://a.fr/b:c')
+  self.assertEqual(restore_typography('x','He said: yes?','eng_Latn'),'He said: yes?')
   from core import quote_comma
   self.assertEqual(quote_comma('possible ,\xa0» mais','fra_Latn'),'possible\xa0», mais')   # 1.2 cache entries
 
@@ -93,14 +95,14 @@ class EngineBehaviour(unittest.TestCase):
    e=engine(d);self.assertEqual(e.translate_many(['“','.',' 1885, '],'deu_Latn','fra_Latn'),['“','.',' 1885, ']);self.assertEqual(e.tr.calls,[])
  def test_interrupt_and_resume(self):
   with tempfile.TemporaryDirectory() as d:
-   e=engine(d);texts=[f'Satz nummer {i} hier.' for i in range(200)]
+   e=engine(d);texts=[f'Satz nummer {i} hier.' for i in range(400)]
    calls=[0]
    def stop():calls[0]+=1;return calls[0]>2
    with self.assertRaises(Interrupted):e.translate_many(texts,'deu_Latn','fra_Latn',1,stop=stop)
    first=sum(len(b) for b in e.tr.calls)
    out=e.translate_many(texts,'deu_Latn','fra_Latn',1)
    self.assertEqual(out,[t.upper() for t in texts])
-   self.assertEqual(sum(len(b) for b in e.tr.calls),200)       # resumed: nothing translated twice
+   self.assertEqual(sum(len(b) for b in e.tr.calls),400)       # resumed: nothing translated twice
    self.assertGreater(first,0)
 
 def xhtml_book(body):

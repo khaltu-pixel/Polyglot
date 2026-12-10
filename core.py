@@ -213,11 +213,16 @@ _PUNCT_IN=str.maketrans({'„':'"','“':'"','”':'"','‟':'"','«':'"','»':'
 def model_input(s):return s.translate(_PUNCT_IN)
 _QUOTES={'fra':('«\u00a0','\u00a0»'),'spa':('«','»'),'ita':('«','»'),'por':('«','»'),'deu':('„','“'),'eng':('“','”'),'nld':('“','”')}
 _CLITIC=r'(?:ce|ci|là|il|ils|elle|elles|on|je|tu|nous|vous|le|la|les|lui|leur|moi|toi|y|en|t|même|mêmes|être|à|dire|vis|delà|dessus|dessous|bas|haut|uns|unes)'
+def french_spacing(out):
+ """French typography: no-break space before : ; ! ? ('Il a dit : « … »'). Not inside times (10:30), URLs or ratios."""
+ return re.sub(r'(?<=[^\W\d_]|[»)\]])[ \u202f]?([:;!?]+)(?=\s|$|[»")\]])',lambda m:'\u00a0'+m.group(1),out)
+
 def quote_comma(out,dst):
  """'possible ,\xa0» mais' (stored by 1.2 in the cache) -> 'possible\xa0», mais'."""
  if dst[:3] in _QUOTES and dst[:3]!='eng' and ',' in out:      # English keeps “yes,” (comma inside)
   c=_QUOTES[dst[:3]][1]
   out=re.sub(r'(?<=[\w.)])\s*,\s*'+re.escape(c.strip())+r'(?=\s|$)',c+',',out)
+ if dst[:3]=='fra':out=french_spacing(out)
  return out
 
 def restore_typography(src,out,dst):
@@ -230,6 +235,7 @@ def restore_typography(src,out,dst):
   if lang!='eng':out=re.sub(r'(?<=[\w.)])\s*,\s*"(?=\s|$)','",',out)     # 'possible ," mais' -> 'possible », mais'
   out=re.sub(r'(^|(?<=[\s(\[]))"\s*',lambda m:m.group(1)+o,out)    # opening: start or after space
   out=re.sub(r'\s*"',c,out)                                          # remaining: closing
+ if lang=='fra':out=french_spacing(out)
  return out
 
 _CJK=re.compile(r'[぀-ヿ㐀-鿿가-힯฀-๿]')
@@ -249,9 +255,36 @@ def quality_problem(src,out,ended=True):
   r=len(out)/max(1,len(src))
   if len(src)>=25 and r<0.4:return 'omission'
   if (len(src)>=8 and r>2.8) or (len(src)<8 and len(out)>40):return 'ajout'
- def numbers(t):return Counter(re.sub(r'[\s\u00a0\u202f.,\']','',n) for n in re.findall(r"\d{1,3}(?:[\s\u00a0\u202f.,']\d{3})+(?!\d)|\d+",t))
- if numbers(src)-numbers(out):return 'nombres'
+ if missing_numbers(src,out):return 'nombres'
  return None
+
+def _numbers(t):return Counter(re.sub(r'[\s\u00a0\u202f.,\']','',n) for n in re.findall(r"\d{1,3}(?:[\s\u00a0\u202f.,']\d{3})+(?!\d)|\d+",t))
+# Numbers a correct translation may legitimately write in words (« une vingtaine », « a dozen », « Dutzend »).
+_NUMBER_WORDS={'2':'deux two zwei dos due dois','3':'trois three drei tres tre três','4':'quatre four vier cuatro quattro quatro',
+ '5':'cinq five fünf cinco cinque','6':'six sechs seis sei','7':'sept seven sieben siete sette','8':'huit eight acht ocho otto oito',
+ '9':'neuf nine neun nueve nove','10':'dix dizaine ten zehn diez dieci dez','12':'douze douzaine dozen twelve zwölf dutzend docena dozzina dúzia',
+ '15':'quinze quinzaine fifteen','20':'vingt vingtaine twenty zwanzig veinte venti vinte','30':'trente trentaine thirty dreißig',
+ '40':'quarante quarantaine forty vierzig','50':'cinquante cinquantaine fifty fünfzig','60':'soixante soixantaine sixty sechzig',
+ '100':'cent centaine hundred hundert cien cento','1000':'mille millier thousand tausend mil'}
+def _clock(t):
+ """'11:35 pm' -> '23:35', '10:00-11:00 pm' -> '22:00-23:00' (French, German... write the 24-hour clock)."""
+ def conv(m):
+  pm=m.group('ap').lower().startswith('p')
+  def h(x):x=int(x);return str((x%12)+(12 if pm else 0))
+  first=(h(m.group('h1'))+':'+m.group('m1')+m.group('sep')) if m.group('h1') else ''
+  return first+h(m.group('h2'))+':'+m.group('m2')+' '
+ return re.sub(r'(?:(?P<h1>\d{1,2}):(?P<m1>\d\d)(?P<sep>\s*[-–]\s*))?(?P<h2>\d{1,2}):(?P<m2>\d\d)\s*(?P<ap>[ap]\.?m\b\.?)',conv,t,flags=re.I)
+def missing_numbers(src,out):
+ """Numbers of the source absent from the translation, once legitimate rewritings are accepted:
+ 12-hour clock -> 24-hour clock, '1200 GMT' -> '12h00', round numbers written in words."""
+ missing=_numbers(src)-_numbers(out)
+ if not missing:return missing
+ missing=_numbers(_clock(src))-_numbers(out)
+ have=_numbers(out);low=out.lower()
+ for n in list(missing):
+  if len(n)==4 and n[:2] in have and n[2:] in have and int(n[:2])<24 and int(n[2:])<60:del missing[n];continue
+  if any(re.search(r'\b'+w+r's?\b',low) for w in _NUMBER_WORDS.get(n.lstrip('0') or '0','').split()):del missing[n]
+ return missing
 
 def new_report():
  return {'stats':Counter(),'issues':[]}
@@ -406,6 +439,8 @@ class Engine:
   with self.lock:
    return _translate_many(self,texts,src,dst,beam,progress,report,stop)
 
+BATCH={False:(128,4096),True:(128,4096)}  # (sentences, source tokens) per model call; 1.3.1: 64/2048 -> 128/4096 (-5 to -12 %)
+CHUNK=1024                                # texts per pass (sorted by length inside); 1.3.1: 256 -> 1024, book -4 %
 def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  report=report if report is not None else new_report()
  stats=report['stats'];first_issue=len(report['issues'])
@@ -430,7 +465,19 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  fallback=getattr(self,'fallback',None)
  state=Counter()                             # 'lost': kept in the source language; 'nocache': do not cache
  prefix=getattr(self,'prefix','')
- def tokens(s):return self.tok.convert_ids_to_tokens(self.tok.encode((prefix+' ' if prefix else '')+model_input(s)))
+ special=set(getattr(self.tok,'all_special_tokens',None) or ())
+ def detok(h):
+  # same text as tok.decode(ids, skip_special_tokens=True) (checked on 600 FLORES outputs), 4-15x faster
+  if special and hasattr(self.tok,'convert_tokens_to_string'):return self.tok.convert_tokens_to_string([t for t in h if t not in special]).strip()
+  return self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
+ token_cache={}
+ def tokens(s):
+  # memoised: plan() measures each sentence, then the same text (or its masked form) is sent to the model
+  t=token_cache.get(s)
+  if t is None:
+   if len(token_cache)>20000:token_cache.clear()
+   t=token_cache[s]=self.tok.convert_ids_to_tokens(self.tok.encode((prefix+' ' if prefix else '')+model_input(s)))
+  return list(t)
  def halves(s):
   """Cut near the middle, preferring punctuation, never inside a word. None if impossible."""
   ends=[m.end() for m in re.finditer(r'\S+\s+',s)]
@@ -458,7 +505,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    if kind=='nllb' and h and h[0]==dst:h=h[1:]
    ended=bool(h) and h[-1]==eos
    if ended:h=h[:-1]
-   outs.append((self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip(),ended))
+   outs.append((detok(h),ended))
   return outs
  def safe_infer(toks,**kw):
   try:return infer(toks,**kw)
@@ -472,7 +519,8 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   if problem=='inchangé':out2,p2=out,problem       # copied unchanged (often another language): a wider beam copies it again
   else:
    stats['reprises']+=1;perf['retries']+=1
-   out2,ended2=safe_infer([tokens(s)],b=max(beam,4),max_len=hard,repetition_penalty=1.15)[0]
+   # full output budget only when the first answer was cut off; otherwise a looping retry stops early
+   out2,ended2=safe_infer([tokens(s)],b=max(beam,4),max_len=hard if problem=='tronqué' else None,repetition_penalty=1.15)[0]
    p2=quality_problem(s,out2,ended2)
    if p2 is None:return out2
   if p2 not in ('nombres','inchangé') and depth<3:          # unchanged text (another language?): splitting does not help
@@ -598,12 +646,12 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   out.append(('copy',tail))
   return out
  outputs=[None]*len(texts);done=0;plans_all={}
- capacity,budget=(128,4096) if workers>1 else (64,2048)
+ capacity,budget=BATCH[workers>1]
  with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
   db.execute('create table if not exists confidence(k text primary key,s real)')
-  for start in range(0,len(texts),256):
-   chunk=texts[start:start+256];plans={};values={};pending={}
+  for start in range(0,len(texts),CHUNK):
+   chunk=texts[start:start+CHUNK];plans={};values={};pending={}
    for i,s in enumerate(chunk):
     if not s.strip():outputs[start+i]=s;done+=1;continue
     if s in plans:continue

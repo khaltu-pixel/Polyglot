@@ -150,4 +150,17 @@ class VocabularyMap(unittest.TestCase):
    self.assertEqual(e.translate_many(['Guten Tag.','Gute Nacht.'],'deu_Latn','fra_Latn',1),['GUTEN TAG.','GUTE NACHT.'])
    self.assertEqual(e.tr.vm,[True,False]);self.assertEqual(e.stats['vmap_off'],1)
 
+class Chunks(unittest.TestCase):
+ def test_every_chunk_size_returns_every_text(self):
+  import core
+  old=core.CHUNK
+  try:
+   for size in (7,256,1024):
+    core.CHUNK=size
+    with tempfile.TemporaryDirectory() as d:
+     e=Engine.__new__(Engine);e.cache=Path(d)/'c.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
+     texts=[f'Satz {i%300} hier. Noch einer {i%7}.' for i in range(1500)]
+     self.assertEqual(e.translate_many(texts,'deu_Latn','fra_Latn',1),[t.upper() for t in texts],size)
+  finally:core.CHUNK=old
+
 if __name__=='__main__':unittest.main()
