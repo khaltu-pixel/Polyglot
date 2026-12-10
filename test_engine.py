@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from core import Engine
 
 class Tokenizer:
+ eos_token="</s>"
  def encode(self,s):return list(s.strip())
  def convert_ids_to_tokens(self,x):return x
  def convert_tokens_to_ids(self,x):return x
- def decode(self,x,**kw):return ''.join(x)
+ def decode(self,x,**kw):return ''.join(t for t in x if t!=self.eos_token)
 
 class Translator:
  def __init__(self):self.calls=[]
@@ -38,7 +39,7 @@ class Tests(unittest.TestCase):
   class OpusTranslator:
    def translate_batch(self,tokens,**kw):
     assert 'target_prefix' not in kw
-    return [SimpleNamespace(hypotheses=[list(''.join(t).lower())]) for t in tokens]
+    return [SimpleNamespace(hypotheses=[list(''.join(t).lower())+['</s>']]) for t in tokens]
   with tempfile.TemporaryDirectory() as d:
    e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Translator()
    self.assertEqual(e.translate_many(['HALLO'],*e.codes),['HALLO'])
@@ -48,3 +49,16 @@ class Tests(unittest.TestCase):
    original=e.cache
    elapsed,speed,out=benchmark(e,*e.codes,['HALLO','WELT'])
    self.assertEqual(out,['hallo','welt']);self.assertGreater(speed,0);self.assertEqual(e.cache,original)
+
+ def test_opus_decoder_limit_and_recovery(self):
+  class Limited:
+   def translate_batch(self,tokens,**kw):
+    assert kw['max_decoding_length']==480
+    assert kw['max_input_length']==480
+    assert kw['return_end_token']
+    assert all(len(t)<=240 for t in tokens)
+    return [SimpleNamespace(hypotheses=[list(''.join(t).lower())+(['</s>'] if len(t)<80 else [])]) for t in tokens]
+  with tempfile.TemporaryDirectory() as d:
+   e=Engine.__new__(Engine);e.cache=Path(d)/'cache.sqlite3';e.lock=threading.RLock();e.codes=['deu_Latn','fra_Latn'];e.tok=Tokenizer();e.tr=Limited();e.kind='opus'
+   sample='HALLO WELT '*80
+   self.assertEqual(e.translate_many([sample],*e.codes),[sample.lower()])

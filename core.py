@@ -87,14 +87,38 @@ def _translate_many(self,texts,src,dst,beam,progress):
  outputs=[None]*len(texts); done=0
  def key(s):
   return hashlib.sha256(json.dumps(['v2' if kind=='nllb' else 'opus-de-fr-7c08281',src,dst,beam,s],ensure_ascii=False).encode()).hexdigest()
- def split(s):
-  ids=self.tok.encode(s)
-  if len(ids)<=400:return [(s,ids)]
+ def bisect(s):
   mid=len(s)//2
   cut=max(s.rfind(' ',0,mid),s.rfind('\n',0,mid))
-  cut=cut if cut>0 else mid
-  if cut<=0:raise ValueError('Segment impossible à découper')
-  return split(s[:cut])+split(s[cut:])
+  cut=cut if cut>0 and s[:cut].strip() and s[cut:].strip() else mid
+  if cut<=0 or not s[:cut].strip() or not s[cut:].strip():
+   raise ValueError('Segment impossible à découper sans perte. Essayez NLLB.')
+  return s[:cut],s[cut:]
+ def split(s):
+  ids=self.tok.encode(s)
+  if len(ids)<=(240 if kind=='opus' else 400):return [(s,ids)]
+  a,b=bisect(s)
+  return split(a)+split(b)
+ def infer(tokens):
+  opts={'target_prefix':[[dst]]*len(tokens)} if kind=='nllb' else {'return_end_token':True,'max_input_length':480}
+  return self.tr.translate_batch(tokens,beam_size=beam,max_decoding_length=480 if kind=='opus' else 768,max_batch_size=2048,batch_type='tokens',**opts)
+ def render(piece,h):
+  if kind=='opus' and (not h or h[-1]!=self.tok.eos_token):
+   # Never accept output cut off by the decoder budget: split and retry.
+   a,b=bisect(piece)
+   return retry(a)+retry(b)
+  if kind=='nllb' and h and h[0]==dst:h=h[1:]
+  out=self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
+  if not out:raise ValueError('Traduction vide')
+  return re.match(r'^\s*',piece).group()+out+re.search(r'\s*$',piece).group()
+ def retry(piece):
+  try:
+   result=infer([self.tok.convert_ids_to_tokens(self.tok.encode(piece))])[0]
+  except RuntimeError as ex:
+   if kind!='opus' or 'position' not in str(ex).lower():raise
+   a,b=bisect(piece)
+   return retry(a)+retry(b)
+  return render(piece,result.hypotheses[0])
  with sqlite3.connect(self.cache,timeout=30) as db:
   db.execute('create table if not exists translations(k text primary key,v text)')
   for start in range(0,len(texts),256):
@@ -121,14 +145,15 @@ def _translate_many(self,texts,src,dst,beam,progress):
      if batch and size+n>2048:break
      batch.append(ordered.pop(0));size+=n
     tokens=[pending[k][1] for k in batch]
-    opts={'target_prefix':[[dst]]*len(tokens)} if kind=='nllb' else {}
-    results=self.tr.translate_batch(tokens,beam_size=beam,max_decoding_length=768,max_batch_size=2048,batch_type='tokens',**opts)
-    if len(results)!=len(batch):raise ValueError('Lot incomplet')
-    for k,r in zip(batch,results):
-     piece=pending[k][0];h=r.hypotheses[0];h=h[1:] if kind=="nllb" and h and h[0]==dst else h
-     out=self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
-     if not out:raise ValueError('Traduction vide')
-     values[k]=re.match(r'^\s*',piece).group()+out+re.search(r'\s*$',piece).group()
+    try:
+     results=infer(tokens)
+    except RuntimeError as ex:
+     if kind!='opus' or 'position' not in str(ex).lower():raise
+     results=None
+    if results is not None and len(results)!=len(batch):raise ValueError('Lot incomplet')
+    for i,k in enumerate(batch):
+     piece=pending[k][0]
+     values[k]=retry(piece) if results is None else render(piece,results[i].hypotheses[0])
     db.executemany('insert or replace into translations values (?,?)',[(k,values[k]) for k in batch]);db.commit()
     for i,s in enumerate(chunk):
      if outputs[start+i] is not None:continue
