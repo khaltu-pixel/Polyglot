@@ -1,4 +1,4 @@
-POLYGLOT 1.4.0 — Traduction locale de livres et de documents
+POLYGLOT 1.5.0 — Traduction locale de livres et de documents
 
 Prise en main
 1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
@@ -24,7 +24,29 @@ résultats, le cache et les rapports peuvent contenir du texte privé.
 Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
 NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
 
-Ce qui change
+Ce qui change en 1.5
+• POLYGLOT règle le calcul sur le travail restant après lecture du cache.
+  Quand le document le permet, il compare deux répartitions du travail CPU
+  sur des phrases distinctes de longueur voisine, puis garde leurs traductions.
+  Le réglage est local et peut varier selon le moteur et les langues.
+• Sous Windows ou Linux, si CTranslate2 dispose déjà de CUDA et d’une carte
+  NVIDIA compatible, POLYGLOT peut traiter les lots importants sur le GPU.
+  En cas d’échec, le CPU reprend le lot. Aucun pilote n’est installé.
+  Les détails figurent dans le rapport. Sur Mac, la traduction utilise le CPU.
+• Les documents terminés sans alerte avec cette version peuvent être repris
+  directement depuis l’historique. Conservez le résultat et l’entrée dans la file.
+  Le contenu du livre, les langues, le moteur, le mode de qualité, le glossaire
+  et la présentation doivent correspondre. Les fichiers sont vérifiés avant
+  réutilisation. Une modification déclenche le traitement habituel, qui conserve
+  le cache de phrases. Chaque demande produit un fichier séparé.
+• Une traduction au format natif peut alimenter une autre conversion compatible
+  sans nouvelle traduction. PDF vers PDF suit une procédure de mise en page
+  distincte de l’extraction PDF vers texte. Les conversions utilisent Calibre.
+• Les documents Office évitent une double lecture des images. L’OCR externe
+  attend une page à lire. La progression se met à jour sans recharger les
+  résultats précédents à chaque seconde.
+
+Fonctions et limites
 • En allemand vers le français, le mode automatique utilise le moteur OPUS-MT
   s’il est installé. Sinon, NLLB reste disponible. L’installation facultative
   d’OPUS-MT se fait dans la bibliothèque de moteurs du Centre de contrôle.

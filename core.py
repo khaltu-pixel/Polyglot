@@ -1,6 +1,6 @@
 """POLYGLOT translation core: engines, sentence segmentation, quality guards, cache, EPUB/PDF/TXT."""
 import shutil, subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os, copy, unicodedata
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 from lxml import etree
 import fitz
@@ -53,15 +53,57 @@ def physical_cores():
  if platform.system()=='Darwin':
   try:return max(1,int(subprocess.check_output(['sysctl','-n','hw.physicalcpu'],text=True,timeout=2)))
   except (OSError,ValueError,subprocess.SubprocessError):pass
+ if platform.system()=='Windows':
+  # Count RelationProcessorCore records, including machines with SMT disabled.
+  try:
+   import ctypes as ct
+   query=ct.windll.kernel32.GetLogicalProcessorInformationEx
+   size=ct.c_uint32()
+   query(0,None,ct.byref(size))
+   if 8<=size.value<=16*1024*1024:
+    buf=ct.create_string_buffer(size.value)
+    if query(0,buf,ct.byref(size)):
+     count=pos=0
+     while pos+8<=size.value:
+      length=ct.c_uint32.from_buffer(buf,pos+4).value
+      if length<8 or pos+length>size.value:break
+      count+=1;pos+=length
+     if count and pos==size.value:return count
+  except (AttributeError,OSError,ValueError):pass
+ if hasattr(os,'sched_getaffinity'):
+  allowed=None
+  try:
+   allowed=os.sched_getaffinity(0)
+   if allowed:
+    topology=Path('/sys/devices/system/cpu')
+    return len({(topology/f'cpu{n}/topology/thread_siblings_list').read_text().strip() for n in allowed})
+  except OSError:
+   if allowed:return min(len(allowed),max(1,(os.cpu_count() or 2)//2))
  return max(1,(os.cpu_count() or 2)//2)
 
-def automatic_profile(cache_path,key,samples,measure,threads):
- """Calibrate once, with a safe default if a profile cannot be measured."""
- path=Path(cache_path)
+def _profiles(path):
  try:
   profiles=json.loads(path.read_text(encoding='utf-8'))
   if not isinstance(profiles,dict):profiles={}
  except (OSError,ValueError):profiles={}
+ return profiles
+
+def _save_profile(path,key,parallel):
+ profiles=_profiles(path)
+ profiles[key]=parallel
+ tmp=None
+ try:
+  with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as f:
+   tmp=Path(f.name);json.dump(profiles,f)
+  os.replace(tmp,path)
+ except OSError:
+  if tmp:
+   try:tmp.unlink(missing_ok=True)
+   except OSError:pass
+
+def automatic_profile(cache_path,key,samples,measure,threads):
+ """Compatibility for callers supplying a separate benchmark."""
+ path=Path(cache_path);profiles=_profiles(path)
  if isinstance(profiles.get(key),bool):return profiles[key]
  default=threads>=2 and threads%2==0
  if not default:return default
@@ -78,13 +120,7 @@ def automatic_profile(cache_path,key,samples,measure,threads):
  if not results:return default
  winner=min(results)[2]
  # Only store a comparison when both configurations were evaluated.
- if len(results)==2:
-  profiles[key]=winner
-  try:
-   with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as f:
-    json.dump(profiles,f);tmp=Path(f.name)
-   os.replace(tmp,path)
-  except OSError:pass
+ if len(results)==2:_save_profile(path,key,winner)
  return winner
 
 def _sysctl(name):
@@ -485,8 +521,72 @@ def opus_vmap(model):
   return True
  except (ImportError,OSError,RuntimeError,ValueError):return False
 
+def _cuda_available():
+ # Only probe the GPU backend on supported desktop systems. Never install a driver.
+ if platform.system() not in ('Windows','Linux'):return False
+ try:
+  import ctranslate2
+  return ctranslate2.get_cuda_device_count()>0
+ except (AttributeError,RuntimeError,OSError,ValueError):return False
+
+def _cuda_main(model):
+ """Isolate CUDA libraries from the app. A driver failure cannot kill the queue."""
+ import ctranslate2,sys
+ supported=ctranslate2.get_supported_compute_types('cuda')
+ precision=next((x for x in ('int8_float16','float16') if x in supported),None)
+ if not precision:return
+ decoder=ctranslate2.Translator(model,device='cuda',compute_type=precision,inter_threads=1)
+ for line in sys.stdin.buffer:
+  tokens,options=json.loads(line)
+  result=decoder.translate_batch(tokens,**options)
+  rows=[[r.hypotheses[0],r.scores[0]] for r in result]
+  sys.stdout.buffer.write(b'PG1 '+json.dumps(rows,allow_nan=False).encode()+b'\n')
+  sys.stdout.buffer.flush()
+
+class _CudaDecoder:
+ """One local child per loaded GPU engine. No text files, network or background server."""
+ def __init__(self,model):
+  import sys
+  self.process=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--cuda-worker',str(model)],
+     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+ def close(self):
+  p=getattr(self,'process',None)
+  if p is None:return
+  self.process=None
+  try:
+   if p.poll() is None:p.kill()
+   p.wait(timeout=3)
+  except (OSError,subprocess.TimeoutExpired):pass
+  for pipe in (p.stdin,p.stdout):
+   try:pipe.close()
+   except OSError:pass
+ def __del__(self):self.close()
+ def translate_batch(self,tokens,**options):
+  from types import SimpleNamespace
+  p=self.process
+  def expire():
+   try:p.kill()
+   except OSError:pass
+  watchdog=threading.Timer(180,expire);watchdog.daemon=True;watchdog.start()
+  try:
+   p.stdin.write(json.dumps([tokens,options]).encode()+b'\n');p.stdin.flush()
+   for line in p.stdout:
+    if line.startswith(b'PG1 '):
+     rows=json.loads(line[4:])
+     if len(rows)!=len(tokens):break
+     return [SimpleNamespace(hypotheses=[tokens],scores=[float(score)]) for tokens,score in rows]
+   raise RuntimeError('Calcul GPU interrompu')
+  finally:watchdog.cancel()
+
+def _cpu_layouts(threads,kind):
+ # Limit concurrent decoding workspaces on the larger multilingual models.
+ if kind=='opus':
+  return {2:(1,2),3:(1,3),4:(2,4),6:(3,2),8:(4,2)}.get(threads,(1,1))
+ return (1,2) if threads%2==0 else (1,1)
+
 class Engine:
- def __init__(self,model,cache,kind="nllb",threads=None,pair=None,parallel=False):
+ def __init__(self,model,cache,kind="nllb",threads=None,pair=None,parallel=False,defer=False):
   import ctranslate2
   from transformers import AutoTokenizer
   self.kind=kind
@@ -505,13 +605,24 @@ class Engine:
    self.engine_id='nllb' if Path(model).name=='model' else 'nllb-'+re.sub(r'^nllb-','',Path(model).name)
    self.vmap=ensure_vmap(model)
   self.threads=threads or min(8,physical_cores())
-  # parallel: two decoding workers sharing the cores (chosen by automatic_profile, measured per machine)
-  self.workers=min(2,self.threads) if parallel and self.threads%2==0 else 1
-  self.intra_threads=self.threads//self.workers
-  self.tr=ctranslate2.Translator(str(model),device='cpu',compute_type='int8',intra_threads=self.intra_threads,inter_threads=self.workers)
+  self.model_dir=str(model);self.runtime=ctranslate2.__version__
+  self.profile_path=None
+  self.tr=None;self.workers=2 if parallel and self.threads%2==0 else 1
+  self.auto_device=defer
+  if not defer:self._layout(self.workers)
   self.cache=cache
   self.lock=threading.RLock()
   self.glossary=[];self.fallback=None
+ def _layout(self,workers):
+  """Swap the decoder without retaining two sets of model weights."""
+  import ctranslate2
+  if self.threads%workers:raise ValueError('Répartition CPU incompatible')
+  if getattr(self,'workers',None)==workers and self.tr is not None:return
+  self.tr=None
+  self.intra_threads=self.threads//workers
+  self.tr=ctranslate2.Translator(self.model_dir,device='cpu',compute_type='int8',
+                                intra_threads=self.intra_threads,inter_threads=workers)
+  self.workers=workers
  def translate(self,text,src,dst,beam=4):
   return self.translate_many([text],src,dst,beam)[0]
  def translate_many(self,texts,src,dst,beam=1,progress=lambda a,b:None,report=None,stop=None):
@@ -521,6 +632,20 @@ class Engine:
 
 BATCH={False:(128,4096),True:(128,4096)}  # (sentences, source tokens) per model call; 1.3.1: 64/2048 -> 128/4096 (-5 to -12 %)
 CHUNK=1024                                # texts per pass (sorted by length inside); 1.3.1: 256 -> 1024, book -4 %
+def _probe_batches(ordered,pending,capacity,budget):
+ """Interleave adjacent lengths to compare two layouts on disjoint, useful work."""
+ n=min(capacity,len(ordered)//4)
+ center=len(ordered)//2
+ while n>=32:
+  group=ordered[center-n:center+n]
+  if len(pending[group[-1]])*n<=budget:
+   first,second=group[::2],group[1::2]
+   if sum(len(pending[u]) for u in first)<budget//5:return []
+   del ordered[center-n:center+n]
+   return [first,second]
+  n//=2
+ return []
+
 def _word_vote(candidates,source):
  """Accept an alternative only when independent short contexts agree."""
  patterns=(r'Le mot\s+[«"]\s*(.+?)[.]?\s*[»"]\.?',r'Exemple\s*:\s*(.+?)\.?',r'(?:Thème|Sujet)\s*:\s*(.+?)\.?',r'(?:Mots?[- ]clés?|Tag)\s*:\s*(.+?)\.?',r'Un(?:e)?\s+(.+?)\.?')
@@ -557,6 +682,21 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  opus_map=kind=='opus' and beam==1 and bool(getattr(self,'opus_map',False))
  vmap=[opus_map or bool(getattr(self,'vmap',False)) and dst.endswith('_Latn') and src.endswith('_Latn')]
  workers=getattr(self,'workers',1)
+ profile=getattr(self,'profile_path',None)
+ profile_key=None
+ if profile and self.threads>=2:
+  layouts=_cpu_layouts(self.threads,kind)
+  profile=Path(profile)
+  profile_key=f'v4:{platform.system()}:{platform.machine()}:{platform.processor()}:{self.runtime}:{engine_id}:{src}:{dst}:{self.threads}:{beam}'
+ def layout(n):
+  nonlocal workers
+  if n!=workers or self.tr is None:
+   try:self._layout(n)
+   except (RuntimeError,ValueError,MemoryError):
+    self._layout(1)
+    perf['layout_fallback']=True
+   workers=self.workers
+  perf['workers']=workers
  entries=getattr(self,'glossary',None)
  repairs=source_repairs(texts,src)
  rules=glossary_rules(entries,src,dst,lower_words(texts) if entries else None)
@@ -592,13 +732,33 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   # Output budget follows the input: a degenerate loop stops early instead of running to the limit.
   max_len=max_len or min(hard,3*max(len(t) for t in toks)+20)
   perf['inference_calls']+=1;perf['model_segments']+=len(toks);t0=time.perf_counter()
-  def call():return self.tr.translate_batch(toks,beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,return_end_token=True,return_scores=True,max_batch_size=(1536 if opus_map else 512) if workers>1 else 2048,batch_type='tokens',**opts,**extra)
+  # Split short lots evenly. A fixed token threshold often left the second worker idle.
+  max_batch=2048;batch_type='tokens'
+  if workers>1:
+   batch_type='examples'
+   max_batch=max(1,min((len(toks)+workers-1)//workers,2048//max(1,max(map(len,toks)))))
+  def call():
+   options=dict(beam_size=b or beam,max_decoding_length=max_len,max_input_length=hard+32,
+                return_end_token=True,return_scores=True,max_batch_size=max_batch,batch_type=batch_type,**opts,**extra)
+   if self.tr is None:layout(workers)
+   if isinstance(self.tr,_CudaDecoder):
+    try:
+     out=self.tr.translate_batch(toks,**options)
+     perf['device']='cuda'
+     return out
+    except (OSError,RuntimeError,ValueError,TypeError,MemoryError):
+     self.tr.close();self.tr=None;self.auto_device=False
+     perf['device_fallback']=True
+     layout(_cpu_layouts(self.threads,kind)[0])
+   perf['device']='cpu'
+   return self.tr.translate_batch(toks,**options)
   try:
    try:res=call()
    except (IndexError,RuntimeError) as ex:
     if not opts.get('use_vmap') or 'position' in str(ex).lower():raise
     vmap[0]=opts['use_vmap']=False;perf['vmap_off']=perf.get('vmap_off',0)+1;res=call()
   finally:perf['inference_seconds']+=time.perf_counter()-t0
+  perf['generated_tokens']=perf.get('generated_tokens',0)+sum(len(r.hypotheses[0]) for r in res)
   outs=[];last_scores[:]=[(getattr(r,'scores',None) or [None])[0] for r in res]
   for r in res:
    h=list(r.hypotheses[0])
@@ -787,10 +947,10 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
     if not needs_model(PROTECTED.sub(' ',norm)):out.append(('copy',sent[marker.end():]));continue
    stack=[norm];units=[]
    while stack:
-    u=stack.pop(0)
+    u=stack.pop()
     if len(tokens(u))>limit:
      h=halves(u)
-     if h:stack[0:0]=list(h);continue
+     if h:stack.extend(reversed(h));continue
     units.append(u)
    out.append(('model',units))
   out.append(('copy',tail))
@@ -850,21 +1010,67 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    chunk_chars=sum(map(len,chunk))
    token_count=sum(len(t) for t in pending.values()) or 1
    completed=0
-   def finish():
+   # Only revisit a passage when one of the sentences it needs becomes available.
+   waiting={};missing={}
+   def finish(i):
     nonlocal done
-    for i,s in enumerate(chunk):
-     if outputs[start+i] is not None:continue
-     p=plans[s]
-     if all(k=='copy' or all(u in values for u in item) for k,item in p):
-      outputs[start+i]=''.join(item if k=='copy' else ' '.join(values[u] for u in item) for k,item in p);done+=1
-   while ordered:
+    outputs[start+i]=''.join(item if k=='copy' else ' '.join(values[u] for u in item)
+                             for k,item in plans[chunk[i]])
+    done+=1
+   for i,s in enumerate(chunk):
+    if outputs[start+i] is not None:continue
+    needed={u for k,item in plans[s] if k=='model' for u in item if u in pending}
+    if not needed:finish(i)
+    else:
+     missing[i]=len(needed)
+     for u in needed:waiting.setdefault(u,[]).append(i)
+   probes=[];timings=[]
+   if ordered and getattr(self,'auto_device',False) and not isinstance(self.tr,_CudaDecoder) and token_count>=512:
+    if _cuda_available():
+     try:
+      self.tr=_CudaDecoder(self.model_dir)
+      self.workers=workers=1
+     except OSError:self.auto_device=False;perf['device_fallback']=True
+    else:self.auto_device=False
+   if isinstance(self.tr,_CudaDecoder):profile_key=None
+   if ordered and profile_key:
+    saved=_profiles(profile).get(profile_key)
+    if isinstance(saved,bool):
+     layout(layouts[int(saved)]);profile_key=None
+    else:
+     layout(layouts[0])
+     if layouts[0]!=layouts[1] and len(ordered)>=512 and token_count>=10000:
+      probes=_probe_batches(ordered,pending,capacity,budget)
+   ordered=deque(ordered)
+   while ordered or probes:
     if stop and stop():raise Interrupted('Traduction suspendue')
-    batch=[];size=0
-    while ordered and len(batch)<capacity:
-     n=len(pending[ordered[0]])
-     if batch and size+n>budget:break
-     batch.append(ordered.pop(0));size+=n
-    results=safe_infer([pending[u] for u in batch])
+    testing=bool(probes)
+    if testing:
+     layout(layouts[2-len(probes)])
+     batch=probes.pop(0)
+     size=sum(len(pending[u]) for u in batch)
+     seconds=perf['inference_seconds'];generated=perf.get('generated_tokens',0)
+    else:
+     batch=[];size=0
+     while ordered and len(batch)<capacity:
+      n=len(pending[ordered[0]])
+      if batch and size+n>budget:break
+      batch.append(ordered.popleft());size+=n
+    try:results=safe_infer([pending[u] for u in batch])
+    except (RuntimeError,MemoryError):
+     if workers==1:raise
+     layout(1);perf['layout_fallback']=True
+     results=safe_infer([pending[u] for u in batch])
+    if testing:
+     # Time just the decoder. Account for different target lengths on the paired lots.
+     cost=(perf['inference_seconds']-seconds)/max(1,perf.get('generated_tokens',0)-generated+size*.25)
+     timings.append(cost)
+     if len(timings)==2:
+      if not perf.get('layout_fallback'):
+       alternate=timings[1]<timings[0]*.93
+       layout(layouts[int(alternate)])
+       if not perf.get('layout_fallback'):_save_profile(profile,profile_key,alternate)
+      perf['calibration_batches']=2;profile_key=None
     if len(results)!=len(batch):raise ValueError('Lot incomplet')
     scores=list(last_scores) if len(last_scores)==len(batch) else [None]*len(batch)
     second_opinion(batch,results,scores)
@@ -891,9 +1097,13 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
     db.commit()
     completed+=size
     perf['fraction']=(past_chars+chunk_chars*completed/token_count)/total_chars
-    finish();progress(done,len(texts))
+    for u in batch:
+     for i in waiting.get(u,()):
+      missing[i]-=1
+      if not missing[i]:finish(i)
+    progress(done,len(texts))
    past_chars+=chunk_chars;perf['fraction']=past_chars/total_chars
-   finish();progress(done,len(texts))
+   progress(done,len(texts))
  stats['segments']+=len(texts)
  # Model confidence (mean log-probability per sentence; lowest of the segment's sentences). Measured on
  # FLORES: Spearman 0.42-0.49 with sentence chrF; the 10 % least confident score ~11 chrF lower.
@@ -1212,12 +1422,7 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None):
  exe=ocr_executable() if ocr else None
  lang=src_lang.split('_')[0]
  lang={'zho':'chi_sim' if src_lang.endswith('Hans') else 'chi_tra','nld':'nld','ces':'ces','ron':'ron','ell':'ell','heb':'heb','swh':'swa'}.get(lang,lang)
- installed=set()
- if exe:
-  try:
-   result=subprocess.run([exe,'--list-langs'],capture_output=True,text=True,timeout=15,check=True)
-   installed=set(result.stdout.splitlines())
-  except (OSError,subprocess.SubprocessError):exe=None
+ installed=None
  with fitz.open(stream=data,filetype='pdf') as doc:
   if doc.needs_pass:raise ValueError('PDF protégé')
   for i,p in enumerate(doc,1):
@@ -1242,6 +1447,12 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None):
      except (OSError,ValueError,subprocess.SubprocessError) as ex:
       detail=getattr(ex,'stderr',None)
       reason='Apple Vision : '+(detail.decode('utf-8',errors='replace').strip()[:250] if isinstance(detail,bytes) else str(ex))
+    # Only start the optional external OCR when a page actually needs it.
+    if exe and installed is None:
+     try:
+      result=subprocess.run([exe,'--list-langs'],capture_output=True,text=True,timeout=15,check=True)
+      installed=set(result.stdout.splitlines())
+     except (OSError,subprocess.SubprocessError):exe=None
     if exe and lang in installed:
      try:
       result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
@@ -1284,3 +1495,7 @@ def process(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False):
  if ext=='.pdf':return paragraphs(pdf_document(data,ocr)[0],fn).encode(),'.txt'
  if ext=='.txt':return paragraphs(data.decode('utf-8-sig'),fn).encode(),'.txt'
  raise ValueError('Format non pris en charge')
+
+if __name__=='__main__':
+ import sys
+ if len(sys.argv)==3 and sys.argv[1]=='--cuda-worker':_cuda_main(sys.argv[2])

@@ -1,9 +1,9 @@
 """Multi-format translation (paragraph level, formatting kept), Calibre conversions and the job queue."""
-import io, re, zipfile, shutil, subprocess, tempfile, os, copy, json, threading, time, traceback, uuid
+import io, re, hashlib, zipfile, shutil, subprocess, tempfile, os, copy, json, threading, time, traceback, uuid
 from collections import Counter
 from pathlib import Path
 from lxml import etree
-from core import process, epub, translate_tree, bilingual_originals, insert_originals, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
+from core import CACHE_VERSION, SPECIALISTS, NLLB13, ocr_backend, process, epub, translate_tree, bilingual_originals, insert_originals, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
@@ -181,15 +181,18 @@ def srt_translate(text,fn):
   out.append('\n'.join(head+body+end))
  return ''.join(out)
 
-def transform(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False):
+def transform(data,ext,fn,dst,ocr=False,stats=None,src=None,bilingual=False,collect_only=False):
  ext=ext.lstrip('.')
  if ext in ('docx','odt','pptx'):
   out=io.BytesIO()
   with zipfile.ZipFile(io.BytesIO(data)) as src,zipfile.ZipFile(out,'w') as dest:
    for info in src.infolist():
-    p=info.filename; raw=src.read(info)
+    p=info.filename
     selected=(ext=='docx' and re.fullmatch(r'word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml',p)) or (ext=='pptx' and re.fullmatch(r'ppt/(slides/slide\d+|notesSlides/notesSlide\d+)\.xml',p)) or (ext=='odt' and p=='content.xml')
-    dest.writestr(info,xml_translate(raw,fn,ext,stats) if selected else raw)
+    if collect_only and not selected:continue
+    raw=src.read(info)
+    if selected:raw=xml_translate(raw,fn,ext,stats)
+    if not collect_only:dest.writestr(info,raw)
   return out.getvalue(),'.'+ext
  if ext in ('html','htm','xhtml'):return xml_translate(data,fn,'html',stats,src,bilingual),'.html'
  if ext=='srt':return srt_translate(data.decode('utf-8-sig'),fn).encode(),'.srt'
@@ -350,7 +353,7 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
   plans=pdf_plan(data,ocr,src,collect,report,stop)
   engine.pdf_notices=report['pdf']
  elif ext=='epub':epub(data,collect,dst,collect_only=True)
- else:transform(data,ext,collect,dst,ocr)
+ else:transform(data,ext,collect,dst,ocr,collect_only=True)
  outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
  if len(outs)!=len(segments):raise ValueError('Traduction incomplète')
  table=dict(zip(segments,outs))
@@ -372,12 +375,17 @@ def terminology(sources,targets,src,glossary=None,dst=None):
  from core import glossary_rules,term_present,glossary_hits,lower_words
  rows=[]
  pairs=[(s,t) for s,t in zip(sources,targets) if s and t]
- for r in glossary_rules(glossary,src,dst or src,lower_words(sources)):
-  n=ok=0
+ rules=glossary_rules(glossary,src,dst or src,lower_words(sources)) if glossary else []
+ if rules:
+  counts=Counter();matches=Counter()
   for s,t in pairs:
-   if any(glossary_hits(r,x) for _,x in split_sentences(s)[0]):
-    n+=1;ok+=bool(r['rx'].search(t)) if r['keep'] else term_present(t,r['target'])
-  if n:rows.append({'terme':r['term'],'traduction imposée':'(inchangé)' if r['keep'] else r['target'],'origine':'glossaire','segments':n,'respecté':ok})
+   # Split once per passage even with a large glossary.
+   sentences=split_sentences(s)[0]
+   for i,r in enumerate(rules):
+    if any(glossary_hits(r,x) for _,x in sentences):
+     counts[i]+=1;matches[i]+=bool(r['rx'].search(t)) if r['keep'] else term_present(t,r['target'])
+  for i,r in enumerate(rules):
+   if counts[i]:rows.append({'terme':r['term'],'traduction imposée':'(inchangé)' if r['keep'] else r['target'],'origine':'glossaire','segments':counts[i],'respecté':matches[i]})
  if src[:3] in _CAPITALISED_NOUNS:return rows
  known={r['terme'] for r in rows};text=' '.join(sources)
  lower=set(w for w in re.findall(r'\b[^\W\d_]+\b',text) if w[:1].islower())
@@ -389,12 +397,18 @@ def terminology(sources,targets,src,glossary=None,dst=None):
     if not w[:1].isupper() or w.lower() in lower or len(w)<3 or w.isupper():continue
     total[w]+=1
     if k:inside[w]+=1
- for w,n in total.most_common():
-  if n<2 or not inside[w] or w in known:continue
-  kept=sum(1 for s,t in pairs if re.search(r'\b'+re.escape(w)+r'\b',s) and re.search(r'\b'+re.escape(w)+r'\b',t))
-  seg=sum(1 for s,_ in pairs if re.search(r'\b'+re.escape(w)+r'\b',s))
-  rows.append({'terme':w,'traduction imposée':'','origine':'nom propre probable','segments':seg,'respecté':kept})
-  if len(rows)>=200:break
+ candidates=[w for w,n in total.most_common() if n>=2 and inside[w] and w not in known][:max(0,200-len(rows))]
+ if candidates:
+  # Candidates are single words. Count distinct matches once per segment.
+  words=set(candidates);rx=re.compile(r'\b\w+\b')
+  occurrences=Counter();kept=Counter()
+  for s,t in pairs:
+   present=words.intersection(rx.findall(s))
+   if not present:continue
+   occurrences.update(present)
+   kept.update(present.intersection(rx.findall(t)))
+  for w in candidates:
+   rows.append({'terme':w,'traduction imposée':'','origine':'nom propre probable','segments':occurrences[w],'respecté':kept[w]})
  return rows
 
 def calibre():
@@ -424,6 +438,48 @@ def convert(data,source,target,progress=lambda n:None):
 # (any click) no longer interrupt them. Jobs, sources and results live on disk:
 # after closing the app, unfinished jobs are listed again and resume from the cache.
 # ---------------------------------------------------------------------------
+def read_local_json(path):
+ # Older Windows installations wrote history using the local code page.
+ try:return json.loads(path.read_text(encoding='utf-8'))
+ except UnicodeDecodeError:return json.loads(path.read_text())
+
+def _digest(data):
+ return hashlib.sha256(data).hexdigest()
+
+def _stamp(path):
+ try:
+  st=Path(path).stat()
+  return st.st_size,st.st_mtime_ns
+ except OSError:return None
+
+def _document_key(root,data,suffix,o):
+ """Only share a finished translation across equivalent document pipelines."""
+ from updater import VERSION
+ suffix=suffix.lower()
+ model=root/'model';kind=o.get('kind','nllb')
+ paths=[model/'model.bin']
+ if kind=='opus':
+  spec=SPECIALISTS.get((o['src'],o['dst']))
+  if spec:paths.append(model/spec['dir']/'model.bin')
+ elif kind=='nllb13':paths=[model/NLLB13['dir']/'model.bin']
+ pdf=suffix=='.pdf';ocr=pdf and bool(o.get('ocr'))
+ config=[VERSION,CACHE_VERSION,suffix,kind,o['src'],o['dst'],o['beam'],o.get('glossary') or [],
+         bool(o.get('bilingual')),pdf and o.get('target')=='pdf',ocr,ocr_backend() if ocr else None,
+         [_stamp(p) for p in paths]]
+ h=hashlib.sha256(json.dumps(config,sort_keys=True,ensure_ascii=False).encode())
+ h.update(data)
+ return h.hexdigest()
+
+def _reusable(report):
+ stats=report.get('stats',{})
+ return (not report.get('issues') and not stats.get('non traduits') and not stats.get('signalés')
+         and not stats.get('termes du glossaire non appliqués')
+         and all(p.get('status') in ('blank','appendix') for p in report.get('pdf',[])))
+
+def _converter_id():
+ exe=calibre()
+ return _digest(json.dumps([str(exe),_stamp(exe)]).encode()) if exe else None
+
 class Queue:
  def __init__(self,root,engine_factory):
   self.root=Path(root);self.dir=self.root/'jobs';self.out=self.root/'traductions'
@@ -432,13 +488,13 @@ class Queue:
   self.jobs={};self.live={}
   for f in sorted(self.dir.glob('*.json')):
    if f.name.endswith('.pairs.json'):continue
-   try:job=json.loads(f.read_text())
+   try:job=read_local_json(f)
    except (OSError,ValueError):continue
    if job.get('status') in ('en cours','en attente'):job['status']='interrompu'   # app was closed
    self.jobs[job['id']]=job
   self.thread=threading.Thread(target=self._loop,daemon=True,name='polyglot-queue');self.thread.start()
  def _save(self,job):
-  tmp=self.dir/(job['id']+'.json.tmp');tmp.write_text(json.dumps(job,ensure_ascii=False,indent=1));os.replace(tmp,self.dir/(job['id']+'.json'))
+  tmp=self.dir/(job['id']+'.json.tmp');tmp.write_text(json.dumps(job,ensure_ascii=False,indent=1),encoding='utf-8');os.replace(tmp,self.dir/(job['id']+'.json'))
  def add(self,name,data,options):
   job=dict(id=time.strftime('%Y%m%d-%H%M%S-')+uuid.uuid4().hex[:6],name=name,status='en attente',options=options,
            created=time.time(),done=0,total=0,elapsed=0.0,error='',result='',report=None)
@@ -481,8 +537,27 @@ class Queue:
    job=self._next()
    if not job:self.wake.wait(2);self.wake.clear();continue
    self._run(job)
+ def _reuse(self,key,target):
+  # Prefer the exact export. A native output can feed another export, never chain conversions.
+  with self.lock:
+   candidates=[j for j in self.jobs.values() if j['status']=='terminé' and j.get('document_key')==key]
+  for j in sorted(candidates,key=lambda x:(x.get('export')==target,x['created']),reverse=True):
+   if not j.get('report') or not _reusable(j['report']):continue
+   if j.get('export') and (j['export']!=target or not j.get('converter') or j['converter']!=_converter_id()):continue
+   try:
+    path=Path(j['result']);preview=self.dir/(j['id']+'.pairs.json')
+    if path.resolve().parent!=self.out.resolve() or preview.resolve().parent!=self.dir.resolve():continue
+    if path.suffix!=j.get('extension') or not path.is_file() or not preview.is_file():continue
+    data=path.read_bytes()
+    if not data or _digest(data)!=j.get('result_hash'):continue
+    pairs=preview.read_bytes()
+    if _digest(pairs)!=j.get('pairs_hash'):continue
+    return j,data,path.suffix,pairs
+   except (KeyError,OSError,RuntimeError,ValueError):continue
+  return None
  def _run(self,job):
   o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[];engine=None
+  reused=None
   src_file=self.dir/(jid+Path(job['name']).suffix.lower())
   def phase(label):
    with self.lock:job['phase']=label
@@ -497,28 +572,45 @@ class Queue:
   try:
    with self.lock:job.update(done=0,total=0,fraction=0.,eta=None,phase='Préparation du moteur local…')
    data=src_file.read_bytes();suffix=Path(job['name']).suffix
-   def samples():
-    phase('Optimisation du moteur pour cette langue…')
-    return benchmark_sample(data,suffix,24)
-   engine=self.engine_factory(o,samples)
+   target=o.get('target') if o.get('target') in CONVERT_OUTPUT else None
+   key=_document_key(self.root,data,suffix,o)
+   reused=self._reuse(key,target)
    if stop():raise Interrupted('Traduction suspendue')
-   phase('Lecture du PDF…' if suffix.lower()=='.pdf' else 'Analyse du livre…')
-   translation_start=time.monotonic()
-   engine.glossary=o.get('glossary') or []
-   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False),o.get('target'))
-   finally:engine.glossary=[];engine.fallback=None        # releases the NLLB fallback (~1.7 GB) after the job
+   if reused:
+    previous,out,ext,pairs=reused
+    report=previous['report']
+    with self.lock:job.update(done=previous['total'],total=previous['total'],fraction=1.,phase='Traduction locale vérifiée…')
+    export=previous.get('export')
+   else:
+    # Old two-argument factories can still request samples. The app never calls this.
+    engine=self.engine_factory(o,lambda:benchmark_sample(data,suffix,24))
+    if stop():raise Interrupted('Traduction suspendue')
+    phase('Lecture du PDF…' if suffix.lower()=='.pdf' else 'Analyse du livre…')
+    translation_start=time.monotonic()
+    engine.glossary=o.get('glossary') or []
+    try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False),target)
+    finally:engine.glossary=[];engine.fallback=None
+    pairs=json.dumps(report['pairs'],ensure_ascii=False).encode('utf-8')
+    export=None
+   del data
+   if stop():raise Interrupted('Traduction suspendue')
+   if target and target!=ext.lstrip('.'):
+    phase('Conversion…')
+    out=convert(out,ext,target);ext='.'+target;export=target
    if stop():raise Interrupted('Traduction suspendue')
    phase('Enregistrement…')
-   if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
    while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1
    dest.write_bytes(out)
-   (self.dir/(jid+'.pairs.json')).write_text(json.dumps(report['pairs'],ensure_ascii=False))
+   (self.dir/(jid+'.pairs.json')).write_bytes(pairs)
+   if _reusable(report):
+    job.update(document_key=key,extension=ext,export=export,converter=_converter_id() if export else None,
+               result_hash=_digest(out),pairs_hash=_digest(pairs))
    status,job['result'],job['error']='terminé',str(dest),''
   except Interrupted:status=self.live.get(jid,'en pause')
   except Exception as ex:status='erreur';job['error']=f'{type(ex).__name__}: {ex}';traceback.print_exc()
   with self.lock:
    self.live.pop(jid,None)
    job['status']=status;job['elapsed']=base+time.monotonic()-start
-   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'relire':report.get('relire',[])[:300],'pdf':report.get('pdf',[]),'performance':dict(getattr(engine,'stats',{}) or {}) if engine else {}}
+   job['report']={'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'relire':report.get('relire',[])[:300],'pdf':report.get('pdf',[]),'performance':{'document_reused':True,'inference_calls':0,'model_segments':0} if reused else dict(getattr(engine,'stats',{}) or {})}
    self._save(job)

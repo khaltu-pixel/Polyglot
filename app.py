@@ -2,12 +2,12 @@ import os,base64,time,sys,subprocess,platform,threading,gc,json,shutil,csv,io
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
-from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,automatic_profile,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
-from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue
+from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
+from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,read_local_json
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
-st.markdown((ROOT/'assets/style.css').read_text().replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.4  ·  LOCAL</small></div>',unsafe_allow_html=True)
+st.markdown((ROOT/'assets/style.css').read_text(encoding='utf-8').replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.5  ·  LOCAL</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -18,25 +18,20 @@ class Loader:
    if self.key!=(kind,threads,pair,parallel):
     self.engine=None;self.key=None;gc.collect()
     path={'nllb':ROOT/'model','nllb13':ROOT/'model'/NLLB13['dir']}.get(kind) or ROOT/'model'/SPECIALISTS[pair]['dir']
-    self.engine=Engine(path,ROOT/'cache.sqlite3','opus' if kind=='opus' else 'nllb',threads,pair=pair,parallel=parallel);self.key=(kind,threads,pair,parallel)
+    self.engine=Engine(path,ROOT/'cache.sqlite3','opus' if kind=='opus' else 'nllb',threads,pair=pair,parallel=parallel,defer=True);self.key=(kind,threads,pair,parallel)
    return self.engine
  def unload(self):
   with self.lock:self.engine=None;self.key=None;gc.collect()
 
-def make_engine(o,samples):
- """Engine for one job: CPU layout calibrated once per machine and engine (cpu-profiles.json),
- then an NLLB fallback for the rare sentences a specialised engine cannot translate."""
- kind,threads,pair,src,dst,beam=o['kind'],o['threads'],tuple(o['pair']),o['src'],o['dst'],o['beam']
- def measure(parallel,texts):
-  elapsed,_,_=benchmark(loader().get(kind,threads,pair,parallel),src,dst,texts,beam)
-  return elapsed,len(getattr(loader().engine,'untranslated',[]))
- key=f'v2:{platform.machine()}:{platform.processor()}:{kind}:{src}:{dst}:{threads}:{beam}'
- parallel=automatic_profile(ROOT/'cpu-profiles.json',key,samples,measure,threads) if src!=dst else False
- engine=loader().get(kind,threads,pair,parallel)
+def make_engine(o,samples=None):
+ # Layout selection happens on useful batches after the sentence cache lookup.
+ kind,threads,pair=o['kind'],o['threads'],tuple(o['pair'])
+ engine=loader().get(kind,threads,pair)
+ engine.profile_path=ROOT/'cpu-profiles.json'
  if kind=='opus' and (ROOT/'model/model.bin').is_file():
   backup=[]
   def fallback(piece,source,destination):
-   if not backup:backup.append(Engine(ROOT/'model',ROOT/'cache.sqlite3','nllb',threads))
+   if not backup:backup.append(Engine(ROOT/'model',ROOT/'cache.sqlite3','nllb',min(threads,2),defer=True))
    out=backup[0].translate(piece,source,destination,2)
    return '' if backup[0].untranslated else out
   engine.fallback=fallback
@@ -187,8 +182,8 @@ else:
   st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4'+(' (NLLB 1.3B si plus précis)' if big else '')+'. Le cache conserve les traductions entre les sessions.')
   choices=['Automatique','NLLB']+(['NLLB 1.3B'] if big else [])+(['OPUS-MT'] if has_specialist else [])
   selection=st.selectbox('Moteur',choices)
-  auto=min(8,physical_cores())
-  threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. La répartition des calculs est mesurée automatiquement à la première utilisation.')
+  auto=min(8,hw['physical'])
+  threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. POLYGLOT mesure la répartition des calculs pendant une traduction assez longue.')
   bilingual=st.checkbox('Version bilingue (EPUB, HTML) : chaque paragraphe original suivi de sa traduction',help='Pour étudier ou relire. L’original est affiché en plus pâle ; la table des matières reste dans la langue cible.')
   ocr=st.checkbox('OCR des pages PDF numérisées',value=bool(ocr_backend()),disabled=not ocr_backend(),help=ocr_backend() or 'Aucun moteur OCR détecté')
   if has_specialist and src=='deu_Latn' and st.button('Comparer les moteurs (sans cache)',disabled=busy()):
@@ -217,13 +212,8 @@ else:
    queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
 
- @st.fragment(run_every=2)
- def jobs_panel():
-  jobs=queue().list()
-  if not jobs:return
-  st.subheader('File de traduction')
-  st.caption('Les traductions continuent pendant que vous utilisez l’interface. Résultats enregistrés dans le dossier « traductions ».')
-  for j in reversed(jobs[-15:]):
+ def jobs_panel(jobs):
+  for j in reversed(jobs):
    jid=j['id'];done,total=j['done'],j['total'];el=j['elapsed']
    with st.container(border=True):
     head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
@@ -238,16 +228,21 @@ else:
      elif j['status']=='terminé':st.caption(f'Durée · {el:.1f} secondes' if el<90 else f'Durée · {el/60:.1f} minutes')
     if j['error']:st.error(j['error'])
     c=st.columns(4)
-    if j['status'] in ('en cours','en attente') and c[0].button('Pause',key='p'+jid):queue().pause(jid);st.rerun(scope='fragment')
-    if j['status'] in ('en pause','interrompu','erreur','annulé') and c[0].button('Reprendre',key='r'+jid):queue().resume(jid);st.rerun(scope='fragment')
-    if j['status'] in ('en cours','en attente','en pause','interrompu') and c[1].button('Annuler',key='c'+jid):queue().cancel(jid);st.rerun(scope='fragment')
-    if j['status']!='en cours' and c[2].button('Retirer',key='x'+jid):queue().remove(jid);st.rerun(scope='fragment')
+    if j['status'] in ('en cours','en attente') and c[0].button('Pause',key='p'+jid):queue().pause(jid);st.rerun()
+    if j['status'] in ('en pause','interrompu','erreur','annulé') and c[0].button('Reprendre',key='r'+jid):queue().resume(jid);st.rerun()
+    if j['status'] in ('en cours','en attente','en pause','interrompu') and c[1].button('Annuler',key='c'+jid):queue().cancel(jid);st.rerun()
+    if j['status']!='en cours' and c[2].button('Retirer',key='x'+jid):queue().remove(jid);st.rerun()
     if j['status']=='terminé' and Path(j['result']).is_file():
      c[3].download_button('Enregistrer',Path(j['result']).read_bytes(),file_name=Path(j['result']).name,key='d'+jid)
     rep=j.get('report') or {}
+    if rep.get('performance',{}).get('document_reused'):
+     st.caption('Traduction locale vérifiée et réutilisée. Le rapport décrit la traduction initiale.')
     if rep.get('stats'):
      with st.expander('Rapport de contrôle'):
-      s=rep['stats']
+      s=rep['stats'];perf=rep.get('performance',{})
+      if perf.get('device')=='cuda':st.caption('Calcul local sur GPU NVIDIA')
+      if perf.get('device_fallback'):st.caption('GPU indisponible. Le processeur a pris le relais.')
+      elif perf.get('device')=='cpu':st.caption(f"Calcul local sur CPU · {perf.get('workers',1)} groupe(s)")
       st.write(f"Phrases traduites : {s.get('phrases',0)} · depuis le cache : {s.get('cache',0)} · copiées telles quelles (ponctuation, nombres) : {s.get('copiés',0)}")
       st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · secours NLLB : {s.get('secours NLLB',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
       if s.get('mots reconstitués') or s.get('renvois de sommaire'):
@@ -288,14 +283,29 @@ else:
       st.session_state['gl'+jid]=name
     regloss=st.session_state.get('gl'+jid) or j['options'].get('glossary_name')
     if j['status']=='terminé' and regloss and (ROOT/'jobs'/(jid+Path(j['name']).suffix.lower())).is_file() and st.button(f'Retraduire avec le glossaire « {regloss} » à jour',key='g'+jid):
-     queue().again(jid,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun(scope='fragment')
+     queue().again(jid,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun()
     pairs=ROOT/'jobs'/(jid+'.pairs.json')
     if j['status']=='terminé' and pairs.is_file() and st.toggle('Aperçu bilingue',key='b'+jid):
-     data=[list(x)+[None]*(3-len(x)) for x in json.loads(pairs.read_text())];c1,c2=st.columns([3,1])
+     data=[list(x)+[None]*(3-len(x)) for x in read_local_json(pairs)];c1,c2=st.columns([3,1])
      q=c1.text_input('Rechercher',key='q'+jid);low=c2.toggle('Moins sûres d’abord',key='o'+jid,help='Classement par confiance du moteur : aide à choisir quoi relire en premier.')
      if low:data=sorted(data,key=lambda x:x[2] if x[2] is not None else 0)
      rows=[{'Original':a,'Traduction':b,'Confiance':None if c is None else round(100*2.718281828**c)} for a,b,c in data if not q or q.lower() in a.lower() or q.lower() in b.lower()]
      st.dataframe(rows[:400],use_container_width=True,height=320,column_config={'Confiance':st.column_config.NumberColumn('Confiance',help='Probabilité moyenne des mots choisis par le moteur (%). Indicatif : une valeur basse signale une phrase à relire, pas une erreur certaine.')})
+ recent=queue().list()
+ if recent:
+  st.subheader('File de traduction')
+  st.caption('Les traductions continuent pendant que vous utilisez l’interface. Résultats enregistrés dans le dossier « traductions ».')
+  def active_ids(jobs):return {j['id'] for j in jobs if j['status'] in ('en cours','en attente')}
+  active=active_ids(recent)
+  if active:
+   # A tick updates progress only. Keep completed downloads and tables outside the fragment.
+   @st.fragment(run_every=1)
+   def active_panel():
+    current=queue().list()
+    if active_ids(current)!=active:st.rerun()
+    jobs_panel([j for j in current if j['id'] in active][:15])
+   active_panel()
+  jobs_panel([j for j in recent if j['id'] not in active][-15:])
   if st.button('Ouvrir le dossier des traductions'):
    folder=str(ROOT/'traductions')
    try:
@@ -303,4 +313,3 @@ else:
     elif platform.system()=='Windows':os.startfile(folder)
     else:subprocess.Popen(['xdg-open',folder])
    except Exception as ex:st.caption(f'Dossier : {folder} ({ex})')
- jobs_panel()
