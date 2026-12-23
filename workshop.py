@@ -3,7 +3,7 @@ import io, re, zipfile, shutil, subprocess, tempfile, os, copy, json, threading,
 from collections import Counter
 from pathlib import Path
 from lxml import etree
-from core import process, translate_tree, bilingual_originals, insert_originals, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
+from core import process, epub, translate_tree, bilingual_originals, insert_originals, place, new_report, Interrupted, XHTML_VOCAB, _has_letters, _norm, _local, pdf_document, PROTECTED, split_sentences
 FORMATS=['epub','pdf','txt','docx','html','htm','xhtml','md','srt','odt','pptx']
 CONVERT_INPUT=['epub','pdf','txt','docx','html','htm','xhtml','md','odt','mobi','azw3','rtf','fb2','cbz']
 CONVERT_OUTPUT=['epub','pdf','txt','docx','htmlz','mobi','azw3','rtf','fb2']
@@ -203,18 +203,141 @@ def benchmark_sample(data,ext,limit=48):
   for line in t.splitlines():
    if len(line.strip())>=12 and any(c.isalpha() for c in line):segments.append(line.strip())
   return t
- transform(data,ext,collect,'eng_Latn',False)
+ if ext.lower().lstrip('.')=='epub':epub(data,collect,'eng_Latn',collect_only=True)
+ else:transform(data,ext,collect,'eng_Latn',False)
  unique=list(dict.fromkeys(segments))
  if not unique:raise ValueError('Aucun texte disponible pour le benchmark.')
  if len(unique)<=limit:return unique
  return [unique[round(i*(len(unique)-1)/(limit-1))] for i in range(limit)]
 
-def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None,bilingual=False):
+# PDF -> PDF. Plan the text before inference, without rasterising the original.
+# Only commit a new page body after a complete, readable rendering succeeds.
+def pdf_plan(data,ocr,src,collect,report,stop):
+ import fitz
+ from core import pdf_pages,dehyphenate
+ scans=set()
+ pages,notices=pdf_pages(data,ocr,src,scans,stop)
+ report['pdf']=notices
+ plans=[]
+ with fitz.open(stream=data,filetype='pdf') as doc:
+  for number,text in pages:
+   if stop and stop():raise Interrupted('Traduction suspendue')
+   page=doc[number-1];runs=[]
+   if text and number not in scans and not page.rotation:
+    blocks=page.get_text('dict',sort=True,flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']
+    for block in blocks:
+     lines=block.get('lines',[])
+     if not lines:continue
+     if any(tuple(l['dir'])!=(1.,0.) for l in lines):runs=[];break
+     # Treat side-by-side cells as separate regions.
+     cells=[];group=[]
+     for line in lines:
+      if group and line['bbox'][1]<group[-1]['bbox'][1]+group[-1]['spans'][0]['size']*.4:
+       cells.append(group);group=[]
+      group.append(line)
+     if group:cells.append(group)
+     for cell in cells:
+      spans=[s for line in cell for s in line['spans']]
+      raw='\n'.join(''.join(s['text'] for s in line['spans']) for line in cell)
+      val=_norm(dehyphenate(raw))
+      if not val:continue
+      rect=fitz.Rect(cell[0]['bbox'])
+      for line in cell[1:]:rect|=fitz.Rect(line['bbox'])
+      style=max(spans,key=lambda s:len(s['text']))
+      runs.append((val,rect,style['size'],style['flags'],style['color'],[l['bbox'] for l in cell]))
+   if runs:
+    for t,*_ in runs:
+     if _has_letters(t):collect(t)
+   elif text:collect(dehyphenate(text))
+   plans.append((runs,dehyphenate(text) if text and not runs else ''))
+ return plans
+
+def _pdf_html(text,dst):
+ from html import escape
+ rtl=dst.endswith(('_Arab','_Hebr','_Thaa','_Syrc'))
+ return '<div'+(' dir="rtl"' if rtl else '')+'>'+escape(text).replace('\n','<br>')+'</div>'
+
+def _pdf_overlay(doc,index,runs,table,dst):
+ import fitz
+ page=doc[index]
+ if not runs or len(runs)>160 or page.first_widget or page.first_annot:return False
+ changed=[r for r in runs if table.get(r[0],r[0])!=r[0]]
+ if not changed:return True
+ if any(r[1].is_empty or not page.rect.contains(r[1]) for r in runs):return False
+ # Geometrically overlapping text may be a complicated table, shadow or graphic.
+ for _,box,*_ in changed:
+  for other in runs:
+   if box is other[1]:continue
+   cross=box & other[1]
+   if cross.height>1 and cross.width>1:return False
+ with fitz.open() as trial:
+  trial.insert_pdf(doc,from_page=index,to_page=index,links=False,annots=False)
+  q=trial[0]
+  for t,box,size,flags,color,lines in changed:
+   for bounds in lines:
+    strip=fitz.Rect(bounds);inset=strip.height*.35
+    strip.y0+=inset;strip.y1-=inset
+    q.add_redact_annot(strip,fill=False,cross_out=False)
+  if not q.apply_redactions(images=0,graphics=0,text=0):return False
+  for t,box,size,flags,color,_ in changed:
+   family='monospace' if flags&8 else 'serif' if flags&4 else 'sans-serif'
+   weight='bold' if flags&16 else 'normal'
+   italic='italic' if flags&2 else 'normal'
+   align='center' if abs(box.x0+box.x1-page.rect.width)<4 else 'left'
+   if dst.endswith(('_Arab','_Hebr')):align='right'
+   css=(f'* {{margin:0;padding:0;line-height:1.04;font-size:{size:.2f}pt;'
+        f'font-family:{family};font-weight:{weight};font-style:{italic};'
+        f'color:#{color&0xffffff:06x};text-align:{align}}}')
+   spare,scale=q.insert_htmlbox(box,_pdf_html(table[t],dst),css=css,scale_low=.70)
+   if spare<0 or scale<.70:return False
+  # The original page object, links and destinations remain in place.
+  page.clean_contents()
+  xref=doc.get_new_xref();doc.update_object(xref,'<<>>');doc.update_stream(xref,b' ')
+  page.set_contents(xref)
+  page.show_pdf_page(page.rect,trial,0)
+ return True
+
+def _pdf_supplement(doc,number,body,dst):
+ """Text that cannot fit goes to numbered continuation pages. Never crop it."""
+ import fitz
+ page_size=(595,842)
+ area=fitz.Rect(43,65,552,797)
+ story=fitz.Story(html=_pdf_html(body,dst),user_css='body {font:12pt serif; line-height:1.35}')
+ buf=io.BytesIO();writer=fitz.DocumentWriter(buf)
+ more=True
+ for _ in range(10+len(body)//100):
+  device=writer.begin_page(fitz.Rect(0,0,*page_size))
+  more,used=story.place(area);story.draw(device);writer.end_page()
+  if not more:break
+ writer.close()
+ if more:raise ValueError(f'Page {number} : impossible de disposer le texte complet.')
+ with fitz.open(stream=buf.getvalue(),filetype='pdf') as extra:
+  for page in extra:page.insert_text((43,40),f'POLYGLOT   /   p. {number}',fontsize=10,color=(.25,.33,.51))
+  doc.insert_pdf(extra)
+
+def pdf_render(data,plans,table,dst,report,stop):
+ import fitz
+ with fitz.open(stream=data,filetype='pdf') as doc:
+  for i,(runs,scan) in enumerate(plans):
+   if stop and stop():raise Interrupted('Traduction suspendue')
+   if not runs and not scan:continue
+   if runs and _pdf_overlay(doc,i,runs,table,dst):
+    report['stats']['pages en place']+=1;continue
+   translated=table[scan] if scan else '\n\n'.join(table.get(r[0],r[0]) for r in runs)
+   first=len(doc)+1
+   _pdf_supplement(doc,i+1,translated,dst)
+   report['pdf'].append({'page':i+1,'status':'appendix','reason':f'Page originale conservée. Traduction à partir de la page {first}.'})
+   report['stats']['pages en annexe']+=1
+  return doc.tobytes(garbage=4,deflate=True),'.pdf'
+
+
+def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=None,stop=None,bilingual=False,target=None):
  """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
  report=report if report is not None else new_report()
  ext=ext.lower().lstrip('.')
  engine.pdf_notices=[]
- if ext=='pdf':
+ keep_layout=ext=='pdf' and target=='pdf'
+ if ext=='pdf' and not keep_layout:
   # OCR once: the extracted text (with markers for unreadable pages) is then handled as TXT.
   text,notices=pdf_document(data,ocr,src)
   engine.pdf_notices=report['pdf']=notices
@@ -223,14 +346,20 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
  def collect(t):
   if t not in seen:seen.add(t);segments.append(t)
   return t
- transform(data,ext,collect,dst,ocr)
+ if keep_layout:
+  plans=pdf_plan(data,ocr,src,collect,report,stop)
+  engine.pdf_notices=report['pdf']
+ elif ext=='epub':epub(data,collect,dst,collect_only=True)
+ else:transform(data,ext,collect,dst,ocr)
  outs=engine.translate_many(segments,src,dst,beam,progress,report=report,stop=stop)
+ if len(outs)!=len(segments):raise ValueError('Traduction incomplète')
  table=dict(zip(segments,outs))
  conf=report.get('confiance',{})
  if 'pairs' in report:report['pairs']=[(a,b,conf.get(a)) for a,b in zip(segments,outs)]     # bilingual preview
  scored=sorted((c,a,b) for a,b in zip(segments,outs) if (c:=conf.get(a)) is not None)
  report['relire']=[{'source':a,'sortie':b,'confiance':c} for c,a,b in scored[:max(1,len(scored)//20)]] if len(scored)>=20 else []
  report['terminologie']=terminology(segments,outs,src,getattr(engine,'glossary',None),dst)
+ if keep_layout:return pdf_render(data,plans,table,dst,report,stop)
  return transform(data,ext,table.__getitem__,dst,ocr,report['stats'],src,bilingual)
 
 _CAPITALISED_NOUNS={'deu','ltz'}         # every noun is capitalised: names cannot be told apart
@@ -355,15 +484,31 @@ class Queue:
  def _run(self,job):
   o=job['options'];jid=job['id'];start=time.monotonic();base=job.get('elapsed',0.0);report=new_report();report['pairs']=[];engine=None
   src_file=self.dir/(jid+Path(job['name']).suffix.lower())
+  def phase(label):
+   with self.lock:job['phase']=label
   def progress(done,total):
-   with self.lock:job['done']=done;job['total']=total;job['elapsed']=base+time.monotonic()-start
+   frac=engine.stats.get('fraction',done/max(1,total)) if hasattr(engine,'stats') else done/max(1,total)
+   elapsed=time.monotonic()-translation_start
+   with self.lock:
+    job.update(done=done,total=total,elapsed=base+time.monotonic()-start,
+               fraction=frac,phase='Mise en page…' if done==total else '',
+               eta=elapsed*(1-frac)/frac if .05<frac<1 and elapsed>2 else None)
   def stop():return jid in self.live
   try:
+   with self.lock:job.update(done=0,total=0,fraction=0.,eta=None,phase='Préparation du moteur local…')
    data=src_file.read_bytes();suffix=Path(job['name']).suffix
-   engine=self.engine_factory(o,lambda:benchmark_sample(data,suffix,24))
+   def samples():
+    phase('Optimisation du moteur pour cette langue…')
+    return benchmark_sample(data,suffix,24)
+   engine=self.engine_factory(o,samples)
+   if stop():raise Interrupted('Traduction suspendue')
+   phase('Lecture du PDF…' if suffix.lower()=='.pdf' else 'Analyse du livre…')
+   translation_start=time.monotonic()
    engine.glossary=o.get('glossary') or []
-   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False))
+   try:out,ext=translate_document(data,suffix,engine,o['src'],o['dst'],o['beam'],progress,o.get('ocr',False),report,stop,o.get('bilingual',False),o.get('target'))
    finally:engine.glossary=[];engine.fallback=None        # releases the NLLB fallback (~1.7 GB) after the job
+   if stop():raise Interrupted('Traduction suspendue')
+   phase('Enregistrement…')
    if o.get('target') in CONVERT_OUTPUT and o['target']!=ext.lstrip('.'):out=convert(out,ext,o['target']);ext='.'+o['target']
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
    while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1

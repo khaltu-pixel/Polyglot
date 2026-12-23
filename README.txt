@@ -1,3 +1,58 @@
+POLYGLOT 1.4.0 — Traduction locale de livres et de documents
+
+Prise en main
+1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
+2. Gardez « Même format que le livre » ou choisissez un autre format.
+3. Cliquez sur « Traduire ». Le résultat est enregistré dans le dossier traductions.
+   Gardez le programme ouvert pendant le traitement. Après un arrêt, utilisez
+   « Reprendre » pour réutiliser les lots sauvegardés. Les options avancées
+   restent facultatives.
+
+Mise à jour
+Quand la file est au repos, ouvrez le Centre de contrôle dans la barre latérale.
+Cliquez sur « Rechercher une mise à jour », puis « Installer la mise à jour ».
+Fermez et relancez POLYGLOT avec le raccourci habituel. Aucun nouveau paquet
+n’est requis. Le cache, les modèles, les travaux et les glossaires sont conservés.
+Les réglages de vitesse peuvent être mesurés à nouveau au premier usage.
+
+Première installation
+Sur Mac, lancez install_mac.command avec Python 3.11 ou 3.12. Sous Windows,
+lancez install_windows.bat. Une connexion est nécessaire pour télécharger
+les dépendances et les modèles, ainsi que pour les mises à jour.
+Les documents sont traduits sur la machine. Les fichiers d’origine, les
+résultats, le cache et les rapports peuvent contenir du texte privé.
+Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
+NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
+
+Ce qui change
+• En allemand vers le français, le mode automatique utilise le moteur OPUS-MT
+  s’il est installé. Sinon, NLLB reste disponible. L’installation facultative
+  d’OPUS-MT se fait dans la bibliothèque de moteurs du Centre de contrôle.
+  La sélection de vocabulaire se construit localement avec les fichiers existants.
+  Les passages douteux peuvent être repris avec le vocabulaire complet.
+• Les lignes de sommaire gardent leurs pointillés et leur numéro de page.
+  Les coupures typiques de conversions défectueuses sont traitées selon les
+  indices présents dans le livre. Ces corrections sont heuristiques. Vérifiez
+  les noms et termes spécialisés dans le rapport ou l’aperçu bilingue.
+• Les alertes sont conservées lors des reprises. Le temps restant est une
+  estimation qui tient compte de la quantité de texte. Les longs passages,
+  les reprises, l’OCR et l’export peuvent modifier la durée effective.
+• EPUB vers EPUB garde les ressources et la structure. Le lecteur adapte la
+  pagination. Une emphase difficile à localiser peut perdre son style.
+• PDF vers PDF garde les pages et tente de replacer le texte dans ses zones.
+  La police peut changer. En cas de manque de place ou de mise en page complexe,
+  l’original reste en place et la traduction est ajoutée en annexe. Le rapport
+  donne les numéros de page. Les images scannées restent à leur emplacement.
+  L’OCR utilise Apple Vision sur Mac compatible, ou Tesseract s’il est disponible.
+  Une page illisible est signalée. Un fichier sans aucun texte lisible nécessite
+  un OCR fonctionnel. Choisissez TXT pour une simple extraction traduite.
+• Les conversions entre formats, par exemple EPUB vers PDF, utilisent Calibre.
+  Une conversion peut modifier la pagination.
+
+Historique des versions précédentes
+Les notes ci-dessous décrivent les anciennes versions. Pour les réglages actuels,
+utilisez les indications ci-dessus.
+
 POLYGLOT 0.3 — COSMOS — usage personnel non commercial
 Python 3.11 recommandé. Windows : install_windows.bat puis launch_windows.bat. Mac : install_mac.command puis launch_mac.command (si nécessaire ouvrir Terminal et lancer bash suivi du chemin du fichier). Internet requis pour installer les dépendances et le modèle (~650 Mo). Ensuite le serveur local écoute uniquement 127.0.0.1. Aucun compte/API. Le modèle est une conversion tierce de NLLB-200, licence CC BY-NC 4.0, dépôt Adom4600/nllb-200-distilled-600M-ct2-int8. Le script d'installation effectue un essai réel allemand-français. Si cet essai échoue, ne pas considérer le moteur comme installé correctement.
 PDF -> TXT (pas de conservation de mise en page), EPUB -> EPUB (ressources conservées, texte traduit par nœud XML, limites de contexte et de mise en page), TXT -> TXT. OCR facultatif : installer Tesseract et les données deu+eng+fra séparément. Cache SQLite local, relancer le même document pour réutiliser les segments. Pas de garantie linguistique, notamment pour les langues peu dotées. Les tests inclus utilisent une fonction factice, pas le modèle. Windows/macOS et interface non exécutés dans le conteneur. Pas de binaire autonome.

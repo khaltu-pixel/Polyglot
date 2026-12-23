@@ -7,7 +7,7 @@ from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text().replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>12 / NIGHT SKY</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.4  ·  LOCAL</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -30,7 +30,7 @@ def make_engine(o,samples):
  def measure(parallel,texts):
   elapsed,_,_=benchmark(loader().get(kind,threads,pair,parallel),src,dst,texts,beam)
   return elapsed,len(getattr(loader().engine,'untranslated',[]))
- key=f'v1:{platform.machine()}:{platform.processor()}:{kind}:{threads}:{beam}'
+ key=f'v2:{platform.machine()}:{platform.processor()}:{kind}:{src}:{dst}:{threads}:{beam}'
  parallel=automatic_profile(ROOT/'cpu-profiles.json',key,samples,measure,threads) if src!=dst else False
  engine=loader().get(kind,threads,pair,parallel)
  if kind=='opus' and (ROOT/'model/model.bin').is_file():
@@ -135,7 +135,7 @@ with st.sidebar:
 
 @st.cache_data
 def codes():return languages(ROOT/'model')
-mode=st.radio('Atelier',['Traduction','Glossaires','Conversion'],horizontal=True)
+mode=st.sidebar.radio('Atelier',['Traduction','Glossaires','Conversion'])
 if mode=='Conversion':
  f=st.file_uploader('Document source',type=CONVERT_INPUT)
  target=st.selectbox('Format de sortie',CONVERT_OUTPUT)
@@ -179,12 +179,10 @@ else:
  try:available=codes()
  except Exception as ex:st.error(f'Moteur indisponible : {ex}');st.stop()
  a,b=st.columns(2);src=a.selectbox('Langue originale',available,index=available.index('deu_Latn'),format_func=label);dst=b.selectbox('Langue cible',available,index=available.index('fra_Latn'),format_func=label)
- c1,c2=st.columns(2)
- target=c1.selectbox('Sortie',['Format natif (PDF → TXT)']+CONVERT_OUTPUT)
- names=glossary_names()
- gloss=c2.selectbox('Glossaire',['Aucun']+names,help='Termes imposés ou à ne jamais traduire. Gérez-les dans l’atelier « Glossaires ».')
+ target=st.selectbox('Format de sortie',['Même format que le livre']+CONVERT_OUTPUT)
  has_specialist=(src,dst) in installed
  with st.expander('Options avancées'):
+  gloss=st.selectbox('Glossaire',['Aucun']+glossary_names(),help='Termes imposés ou à ne jamais traduire. Gérez-les dans l’atelier « Glossaires ».')
   quality=st.radio('Mode',['Automatique','Rapide','Équilibré','Approfondi'],horizontal=True)
   st.caption('Automatique / Rapide : 1 hypothèse · Équilibré : 2 · Approfondi : 4'+(' (NLLB 1.3B si plus précis)' if big else '')+'. Le cache conserve les traductions entre les sessions.')
   choices=['Automatique','NLLB']+(['NLLB 1.3B'] if big else [])+(['OPUS-MT'] if has_specialist else [])
@@ -211,11 +209,12 @@ else:
  if kind=='nllb13' and quality=='Approfondi':st.caption('NLLB 1.3B avec 4 hypothèses : le plus précis et le plus lent (~165 caractères/s mesurés sur 2 cœurs, environ 1 h pour un livre de 600 000 caractères). Le mode Équilibré est environ 4 fois plus rapide (mesuré en allemand → français).')
  if kind=='nllb13' and hw['free_gb'] is not None and hw['free_gb']<3.5:st.warning(f"NLLB 1.3B a besoin d’environ 3,6 Go de RAM et seuls {hw['free_gb']} Go sont disponibles : fermez d’autres applications, ou choisissez le mode Équilibré.")
  if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs (barre latérale).')
- st.caption('Traduction locale · '+{'opus':'moteur OPUS-MT spécialisé','nllb':'moteur NLLB universel','nllb13':'moteur NLLB 1.3B haute qualité'}[kind]+' · EPUB, DOCX, ODT, PPTX : styles et ressources conservés · PDF : texte extrait, mise en page non conservée.')
- if st.button('Ajouter à la file de traduction',disabled=not files,type='primary'):
+ if any(Path(f.name).suffix.lower()=='.pdf' for f in files) and target in ('Même format que le livre','pdf'):
+  st.caption('Les pages trop chargées ou numérisées restent en place. Leur traduction figure en annexe si le texte a pu être lu.')
+ if st.button('Traduire',disabled=not files,type='primary'):
   entries=glossary_load(gloss) if gloss!='Aucun' else []
   for f in files:
-   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=target,glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
+   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
 
  @st.fragment(run_every=2)
@@ -229,11 +228,14 @@ else:
    with st.container(border=True):
     head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
     st.markdown(head)
+    if j['status']=='en cours' and (not total or j.get('phase')):
+     st.caption(j.get('phase') or 'Préparation du livre…')
     if total:
-     st.progress(min(1.0,done/total),text=f'{done}/{total} segments · {100*done/total:.1f} %')
-     if j['status']=='en cours' and done:
-      st.caption(f'{el/60:.1f} min écoulées · estimation restante {el*(total-done)/done/60:.1f} min · {done/max(el,0.01):.1f} segments/s')
-     elif j['status']=='terminé':st.caption(f'Durée : {el/60:.1f} min · {total/max(el,0.01):.1f} segments/s')
+     fraction=min(1.,j.get('fraction',done/total))
+     st.progress(fraction,text=f'{100*fraction:.1f} % · {done}/{total} passages')
+     if j['status']=='en cours' and j.get('eta') and fraction<1:
+      st.caption(f"Temps écoulé · {el/60:.1f} min   —   Encore environ {max(1,round(j['eta']))} s" if j['eta']<90 else f"Temps écoulé · {el/60:.1f} min   —   Encore environ {j['eta']/60:.1f} min")
+     elif j['status']=='terminé':st.caption(f'Durée · {el:.1f} secondes' if el<90 else f'Durée · {el/60:.1f} minutes')
     if j['error']:st.error(j['error'])
     c=st.columns(4)
     if j['status'] in ('en cours','en attente') and c[0].button('Pause',key='p'+jid):queue().pause(jid);st.rerun(scope='fragment')
@@ -248,12 +250,16 @@ else:
       s=rep['stats']
       st.write(f"Phrases traduites : {s.get('phrases',0)} · depuis le cache : {s.get('cache',0)} · copiées telles quelles (ponctuation, nombres) : {s.get('copiés',0)}")
       st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · secours NLLB : {s.get('secours NLLB',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
+      if s.get('mots reconstitués') or s.get('renvois de sommaire'):
+       st.write(f"Mots reconstitués · {s.get('mots reconstitués',0)}   —   Renvois de sommaire préservés · {s.get('renvois de sommaire',0)}")
+      if s.get('pages en place') or s.get('pages en annexe'):
+       st.write(f"Pages traitées sur place · {s.get('pages en place',0)}   —   Pages traduites en annexe · {s.get('pages en annexe',0)}")
       if s.get('paragraphes mixtes') or s.get('paragraphes fusionnés'):
        st.write(f"Mises en forme replacées : {s.get('mises en forme replacées',0)} · non replacées (texte conservé, style perdu) : {s.get('mises en forme non replacées',0)}")
       if j['options'].get('glossary_name'):
        st.write(f"Glossaire « {j['options']['glossary_name']} » : termes respectés {s.get('termes du glossaire respectés',0)} (dont réimposés {s.get('termes du glossaire réimposés',0)}) · non appliqués {s.get('termes du glossaire non appliqués',0)}")
       if rep.get('pdf'):
-       st.write('Pages PDF sans texte :');st.dataframe([{'Page':n['page'],'Motif':n['reason']} for n in rep['pdf']],use_container_width=True)
+       st.write('Pages PDF à vérifier');st.dataframe([{'Page':n['page'],'Motif':n['reason']} for n in rep['pdf']],use_container_width=True)
       if rep.get('issues'):
        st.dataframe([{'Type':i['type'],'Source':i['source'],'Sortie':i['sortie'],'Terme':i.get('terme','')} for i in rep['issues']],use_container_width=True)
        buf=io.StringIO();w=csv.writer(buf);w.writerow(['type','source','sortie','terme']);w.writerows([[i['type'],i['source'],i['sortie'],i.get('terme','')] for i in rep['issues']])
@@ -263,7 +269,9 @@ else:
        st.write(f"À relire en priorité : {len(rep['relire'])} passage(s), les 5 % où le moteur est le moins sûr de lui (indicatif).")
        st.dataframe([{'Confiance':round(100*2.718281828**r['confiance']),'Source':r['source'],'Traduction':r['sortie']} for r in rep['relire']],use_container_width=True,height=220)
       st.download_button('Rapport complet (JSON)',json.dumps(rep,ensure_ascii=False,indent=1).encode('utf-8'),file_name=Path(j['name']).stem+'_rapport.json',key='json'+jid)
-      if rep.get('performance'):st.caption('Performance : '+' · '.join(f'{k} {round(v,1) if isinstance(v,float) else v}' for k,v in rep['performance'].items()))
+      if rep.get('performance'):
+       perf=rep['performance']
+       st.caption(f"Calcul du moteur principal · {perf.get('inference_seconds',0):.1f} s   —   Appels · {perf.get('inference_calls',0)}")
     if rep.get('terminologie') and st.toggle('Terminologie',key='t'+jid,help='Termes du glossaire et noms propres probables : cohérence dans tout le document'):
      st.caption('« respecté » : segments dont la traduction contient le terme imposé (glossaire) ou le nom inchangé (noms propres probables). Cochez des termes pour les ajouter à un glossaire ; cible vide = ne jamais traduire.')
      rows=st.data_editor([{'ajouter':False,'terme':r['terme'],'cible':'' if r['origine']!='glossaire' else r['traduction imposée'],'origine':r['origine'],'segments':r['segments'],'respecté':r['respecté']} for r in rep['terminologie']],

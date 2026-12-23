@@ -1,3 +1,22 @@
+# POLYGLOT 1.4.0 — essais locaux
+
+Un même EPUB allemand de 2 033 passages distincts a été traduit en français avec la version 1.3.2 puis avec la version 1.4.0. Le texte et les résultats restent privés.
+
+| Traitement | 1.3.2 | 1.4.0 |
+|---|---:|---:|
+| Première traduction du livre | 93,05 s | 55,92 s |
+| Même livre avec le cache | 3,19 s | 2,18 s |
+| Appels du moteur principal au premier passage | 86 | 56 |
+
+Un second essai enchaînant les deux versions sur les deux mêmes cœurs a pris 92,00 s puis 58,18 s au premier passage, soit environ 37 % de temps en moins. Ces essais sont indicatifs. La charge et les cœurs disponibles ont varié. Le matériel de test sous Linux est limité à deux cœurs logiques avec AVX2. Il ne reproduit pas un Mac Intel. OPUS-MT allemand vers français tourne en INT8, avec une seule hypothèse et un seul groupe de deux threads. Le secours NLLB 600M est chargé à la demande. Le chronomètre couvre la fonction translate_document, de la lecture des données en mémoire à la production de l’EPUB, hors démarrage, chargement initial du moteur principal et réglage automatique. Chaque essai commence avec une base distincte sans traduction du livre. Les répétitions internes peuvent utiliser le cache dès le premier passage.
+
+Contrôles effectués
+
+- Les deux versions ont été comparées sur les 200 premières entrées FLORES-200 devtest allemand vers français. Sur cet échantillon, les sorties sont identiques, avec un score chrF de 59,14. Cela ne garantit pas la fidélité de chaque passage.
+- Le livre d’essai conserve les ressources binaires, les attributs de lien, les styles vérifiés et les 23 renvois de sommaire. Les corrections des mots mal coupés dépendent des défauts de la source.
+- Un PDF synthétique de deux pages a été traduit avec OPUS-MT. Les signets, le lien et l’illustration restent présents. Les cas de débordement et d’OCR ont également été testés sur des documents synthétiques.
+- Les mises à jour ont été simulées avec les programmes d’installation des versions 1.0.1, 1.1.1, 1.2.0 et 1.3.2. Les données locales ont été vérifiées après installation.
+
 # POLYGLOT 1.3.1 — mesures réelles
 
 Toutes les mesures ci-dessous ont été faites avec les **vrais modèles** (CTranslate2 4.9.2, INT8),
