@@ -1,3 +1,48 @@
+# POLYGLOT 1.5.0 — mesures de performance
+
+## Livre complet
+
+La file locale a traité un EPUB allemand de 2 033 passages distincts vers le français. Le premier passage a utilisé une base de phrases et un profil CPU vides. Le second a réutilisé la même installation après libération du moteur. Le chronomètre interne inclut le chargement des moteurs, la préparation, la traduction et la production du fichier. Il exclut le dépôt du fichier, le démarrage de l’interface et le délai d’affichage.
+
+| Version | Première demande | Deuxième demande du même livre | Appels principaux à la deuxième demande |
+|---|---:|---:|---:|
+| 1.4.0 | 87,10 s | 7,318 s | 3 |
+| 1.5.0 | 82,43 s | 0,005 s | 0 |
+
+La version 1.5.0 a été exécutée puis la 1.4.0 sur les mêmes deux processeurs logiques sous Linux x86-64, avec AVX2, un plafond de 6 Gio d’espace virtuel par processus et les poids locaux déjà disponibles. OPUS-MT travaille en INT8, avec une seule hypothèse, et NLLB 600M intervient si nécessaire. Les fichiers de vocabulaire étaient déjà construits. Chaque version a effectué son propre réglage CPU.
+
+Ces résultats ne permettent pas de prédire une durée sur un Mac. La fréquence, les caches du processeur, macOS, la température et la pression mémoire diffèrent. Lors d’un essai préliminaire dans l’ordre inverse, les temps de première traduction étaient de 84,86 s pour la 1.4.0 et de 84,40 s pour la version de développement. Un autre essai avec un calcul NLLB concurrent a pris 104,95 s. Le temps de première traduction varie sensiblement avec la charge. La réutilisation rapide suppose une entrée terminée sans alerte avec cette version, des fichiers intacts et des réglages compatibles.
+
+L’archive produite a été rouverte et contrôlée. Les ressources, la structure des balises, les liens, les attributs de style vérifiés, les 23 renvois de sommaire et les 2 714 emplacements de texte non vides ont été conservés. Le contrôle automatique ne remplace pas la relecture. Le regroupement des phrases peut changer certaines traductions. Sur le dernier essai, les deux versions ont produit 2 030 textes identiques sur 2 033.
+
+## Répartition du calcul
+
+Les 200 premières entrées de FLORES-200 devtest allemand vers français ont été traduites avec OPUS-MT, cache vide, moteur préchauffé et une hypothèse. Les limites CPU ont été définies par affinité. Les nombres de threads ont été imposés pendant cet essai pour comparer les configurations. Les durées portent sur la traduction des phrases et les contrôles du moteur.
+
+| Processeurs logiques autorisés | Groupes de calcul | Durée | chrF |
+|---:|---:|---:|---:|
+| 1 | 1 | 15,82 s | 58,76 |
+| 2 | 1 | 11,76 s | 58,76 |
+| 4 | 2 | 10,15 s | 58,76 |
+| 8 | 4 | 8,96 s | 58,78 |
+
+Pendant la mise au point, un groupe unique sur quatre puis huit processeurs a mis respectivement 19,37 s et 68,94 s. Ce sont deux réglages du calcul, pas une comparaison entre deux versions publiées. Un passage par configuration donne un ordre de grandeur. La disponibilité réelle des processeurs de cet environnement partagé varie.
+
+Sur les 200 entrées, les sorties des versions 1.4.0 et 1.5.0 en calcul à deux threads et un seul groupe étaient identiques. La note chrF est calculée contre les références françaises du corpus, avec la même contrainte AVX2 pour les deux versions. Elle ne mesure pas directement la qualité d’un livre entier.
+
+## Autres vérifications
+
+- Rapport de terminologie sur un jeu synthétique de 2 200 passages anglais vers français, avec 180 noms et 40 entrées de glossaire. Durée de 4,35 s en 1.4.0 et 0,36 s en 1.5.0 pour un rapport identique. Ce test isole le contrôle terminologique.
+- Les 94 tests hors modèles et les deux tests avec les vrais moteurs OPUS-MT et NLLB ont réussi. L’interface a été testée avec un historique, une reprise et des téléchargements.
+- Le passage des lots au processus GPU et la reprise sur CPU ont été testés avec un moteur simulé. La machine de test ne disposait pas de carte NVIDIA. Aucune mesure de débit GPU n’est disponible. Les appels système macOS et Windows de détection des cœurs ont été simulés.
+- Installation simulée avec les programmes de mise à jour publiés des versions 1.0.1, 1.1.1, 1.2.0, 1.3.2 et 1.4.0. Les données locales ont été contrôlées après installation.
+
+## Refaire une mesure
+
+Depuis une copie du dépôt avec les modèles installés et l’environnement Python de POLYGLOT activé, lancer `python bench_local.py document.epub`. Pour une autre paire, utiliser par exemple `--source eng_Latn --cible fra_Latn`. Le script du dépôt effectue deux demandes dans un dossier temporaire. Il affiche les métriques et efface les documents de test à la sortie normale. Il utilise les modèles installés et peut initialiser leurs tables de vocabulaire locales.
+
+Sur Linux x86-64 avec AVX2, `python bench_local.py document.epub --simuler-intel` limite le processus à deux processeurs logiques, à AVX2 et à un maximum de 6 Gio d’espace virtuel. Cette configuration reproduit certaines contraintes d’un portable de 8 Go. Elle ne reproduit ni un processeur Intel particulier ni un système macOS.
+
 # POLYGLOT 1.4.0 — essais locaux
 
 Un même EPUB allemand de 2 033 passages distincts a été traduit en français avec la version 1.3.2 puis avec la version 1.4.0. Le texte et les résultats restent privés.
