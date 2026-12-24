@@ -1,4 +1,14 @@
-# POLYGLOT 1.6.0 — vérifications
+# PolyGLT 1.7.0 — traitement automatique
+
+## Vérifications hors ligne
+
+Les tests de `test_release17.py` utilisent des clés fictives et des réponses simulées. Ils contrôlent les deux protocoles HTTPS, les refus d’accès, les limites, la détection de réponses incomplètes, la séparation des caches et la récupération après interruption. Des échantillons synthétiques ont traversé les onze formats d’entrée avec chacun des deux services simulés. Des contrôles d’interface ont couvert l’activation, le choix hors ligne et la déconnexion.
+
+Sur une machine Linux limitée à deux processeurs logiques, NLLB a traité un PDF de test de 45 pages en anglais vers le français. Ce document artificiel utilise des phrases proches avec des horaires différents. Avec un quota Groq épuisé simulé, le moteur local a terminé les 45 pages. Avec des réponses simulées valides, trois lots ont été relus et la réexécution a réutilisé les 45 résultats sans requête réseau. Les horaires ont été vérifiés dans le texte extrait des 45 pages.
+
+Ce protocole contrôle le routage et la reprise. Il ne mesure pas la qualité ou la latence des fournisseurs en production. La validation d’une vraie clé passe par le test de connexion dans l’interface. Les coffres natifs de macOS et Windows restent à valider sur ces systèmes.
+
+# PolyGLT 1.6.0 — vérifications
 
 ## PDF
 
@@ -14,7 +24,7 @@ Dans une copie Git complète, lancez `python -m unittest test_release16` après 
 
 Deux essais complémentaires limités à deux processeurs logiques sous Linux ont utilisé NLLB anglais vers français et OPUS-MT allemand vers français sur des documents synthétiques. Le même travail relancé a retrouvé ses phrases en cache. Le protocole local a été vérifié avec un serveur de test. Aucune requête OpenAI payante n’a été effectuée.
 
-# POLYGLOT 1.5.0 — mesures de performance
+# PolyGLT 1.5.0 — mesures de performance
 
 ## Livre complet
 
@@ -55,11 +65,11 @@ Sur les 200 entrées, les sorties des versions 1.4.0 et 1.5.0 en calcul à deux 
 
 ## Refaire une mesure
 
-Depuis une copie du dépôt avec les modèles installés et l’environnement Python de POLYGLOT activé, lancer `python bench_local.py document.epub`. Pour une autre paire, utiliser par exemple `--source eng_Latn --cible fra_Latn`. Le script du dépôt effectue deux demandes dans un dossier temporaire. Il affiche les métriques et efface les documents de test à la sortie normale. Il utilise les modèles installés et peut initialiser leurs tables de vocabulaire locales.
+Depuis une copie du dépôt avec les modèles installés et l’environnement Python de PolyGLT activé, lancer `python bench_local.py document.epub`. Pour une autre paire, utiliser par exemple `--source eng_Latn --cible fra_Latn`. Le script du dépôt effectue deux demandes dans un dossier temporaire. Il affiche les métriques et efface les documents de test à la sortie normale. Il utilise les modèles installés et peut initialiser leurs tables de vocabulaire locales.
 
 Sur Linux x86-64 avec AVX2, `python bench_local.py document.epub --simuler-intel` limite le processus à deux processeurs logiques, à AVX2 et à un maximum de 6 Gio d’espace virtuel. Cette configuration reproduit certaines contraintes d’un portable de 8 Go. Elle ne reproduit ni un processeur Intel particulier ni un système macOS.
 
-# POLYGLOT 1.4.0 — essais locaux
+# PolyGLT 1.4.0 — essais locaux
 
 Un même EPUB allemand de 2 033 passages distincts a été traduit en français avec la version 1.3.2 puis avec la version 1.4.0. Le texte et les résultats restent privés.
 
@@ -78,7 +88,7 @@ Contrôles effectués
 - Un PDF synthétique de deux pages a été traduit avec OPUS-MT. Les signets, le lien et l’illustration restent présents. Les cas de débordement et d’OCR ont également été testés sur des documents synthétiques.
 - Les mises à jour ont été simulées avec les programmes d’installation des versions 1.0.1, 1.1.1, 1.2.0 et 1.3.2. Les données locales ont été vérifiées après installation.
 
-# POLYGLOT 1.3.1 — mesures réelles
+# PolyGLT 1.3.1 — mesures réelles
 
 Toutes les mesures ci-dessous ont été faites avec les **vrais modèles** (CTranslate2 4.9.2, INT8),
 pas avec des simulateurs. Machine de mesure : processeur Intel Xeon 2,3 GHz, **limité à 2 cœurs**
@@ -130,7 +140,7 @@ nombres ronds en lettres) → 3 reprises.
 
 ## 0 bis. Nouveautés 1.3.0 (mêmes conditions, vrais modèles)
 
-FLORES-200 devtest, **200 phrases**, pipeline POLYGLOT 1.3 complet, beam 1 sauf mention, 2 cœurs AVX2.
+FLORES-200 devtest, **200 phrases**, pipeline PolyGLT 1.3 complet, beam 1 sauf mention, 2 cœurs AVX2.
 
 **Nouveaux moteurs anglais ↔ français (OPUS-MT tc-big, révisions figées)** :
 

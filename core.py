@@ -1,4 +1,4 @@
-"""POLYGLOT translation core: engines, sentence segmentation, quality guards, cache, EPUB/PDF/TXT."""
+"""PolyGLT translation core: engines, sentence segmentation, quality guards, cache, EPUB/PDF/TXT."""
 import shutil, subprocess, platform, tempfile, time, threading, io, re, zipfile, sqlite3, hashlib, json, os, copy, unicodedata
 from collections import Counter, deque
 from pathlib import Path
@@ -310,6 +310,13 @@ _NUMBER_WORDS={'2':'deux two zwei dos due dois','3':'trois three drei tres tre t
  '40':'quarante quarantaine forty vierzig','50':'cinquante cinquantaine fifty fünfzig','60':'soixante soixantaine sixty sechzig',
  '100':'cent centaine hundred hundert cien cento','1000':'mille millier thousand tausend mil'}
 _ORDINALS=['','premier','deuxième','troisième','quatrième','cinquième','sixième','septième','huitième','neuvième','dixième']
+# Spoken English clock times with an explicit hour. Keep the time literal across decoding.
+_HOURS='one two three four five six seven eight nine ten eleven twelve'.split()
+_SPOKEN_TIME=re.compile(r'(?<![\w.,:])([1-9]|[1-5]\d)\s+minutes?\s+past\s+('+'|'.join(_HOURS)+r'|1[0-2]|[1-9])\b(?![-–:]|\s*(?:[ap]\.?m\b|hundred|thousand|million|billion|\d))',re.I)
+def _spoken_time(m):
+ hour=m[2].casefold()
+ return f"{int(hour) if hour.isdigit() else _HOURS.index(hour)+1} h {int(m[1]):02d}"
+
 def _clock(t):
  """'11:35 pm' -> '23:35', '10:00-11:00 pm' -> '22:00-23:00' (French, German... write the 24-hour clock)."""
  def conv(m):
@@ -833,6 +840,11 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  def prepare(u):
   """Masked model input, literal table, translated glossary rules and cache signature of a unit."""
   spans=[(m.start(),m.end()) for m in PROTECTED.finditer(u)]
+  clock={}
+  if src=='eng_Latn' and dst=='fra_Latn' and 'past' in u.lower():
+   for match in _SPOKEN_TIME.finditer(u):
+    if any(a<match.end() and match.start()<b for a,b in spans):continue
+    clock[match.span()]=_spoken_time(match);spans.append(match.span())
   hits=[]
   for r in rules:
    found=False
@@ -844,9 +856,10 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    if found:hits.append(r)
   spans.sort();codes=_codes(u);table=[];parts=[];pos=0
   for a,b in spans:
-   c=next(codes);parts.append(u[pos:a]+c);table.append((c,u[a:b]));pos=b
+   c=next(codes);parts.append(u[pos:a]+c);table.append((c,clock.get((a,b),u[a:b])));pos=b
   parts.append(u[pos:])
   sig=[(r['term'],r['target'],r['keep']) for r in hits]
+  if clock:sig.append(('clock',1))
   meta[u]=(''.join(parts),table,[r for r in hits if not r['keep']],sig)
   return meta[u]
  def short_phrase(u):

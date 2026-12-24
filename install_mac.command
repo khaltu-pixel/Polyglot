@@ -19,7 +19,7 @@ echo '[2/3] Bibliothèques précompilées (aucune compilation)'
 echo '[3/3] Téléchargement et test du moteur'
 .venv/bin/python -u setup_model.py
 mkdir -p "$HOME/Desktop"
-rm -f "$HOME/Desktop/POLYGLOT.command"
-printf '#!/bin/bash\nexec %q\n' "$PWD/launch_mac.command" > "$HOME/Desktop/POLYGLOT.command"
-chmod +x "$HOME/Desktop/POLYGLOT.command"
-echo 'Installation terminée. Raccourci POLYGLOT sur le bureau.' 
+if [ -e "$HOME/Desktop/PolyGLT.command" ]; then echo "Raccourci PolyGLT déjà présent."; exit 0; fi
+printf '#!/bin/bash\nexec %q\n' "$PWD/launch_mac.command" > "$HOME/Desktop/PolyGLT.command"
+chmod +x "$HOME/Desktop/PolyGLT.command"
+echo 'Installation terminée. Raccourci PolyGLT sur le bureau.' 

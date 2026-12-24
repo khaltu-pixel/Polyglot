@@ -1,4 +1,4 @@
-POLYGLOT 1.6.0 — Traduction locale de livres et de documents
+PolyGLT 1.7.0 — Traduction automatique de livres et de documents
 
 Prise en main
 1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
@@ -11,7 +11,7 @@ Prise en main
 Mise à jour
 Quand la file est au repos, ouvrez le Centre de contrôle dans la barre latérale.
 Cliquez sur « Rechercher une mise à jour », puis « Installer la mise à jour ».
-Fermez et relancez POLYGLOT avec le raccourci habituel. Aucun nouveau paquet
+Fermez et relancez PolyGLT avec le raccourci habituel. Aucun nouveau paquet
 n’est requis. Le cache, les modèles, les travaux et les glossaires sont conservés.
 Les réglages de vitesse peuvent être mesurés à nouveau au premier usage.
 
@@ -19,10 +19,71 @@ Première installation
 Sur Mac, lancez install_mac.command avec Python 3.11 ou 3.12. Sous Windows,
 lancez install_windows.bat. Une connexion est nécessaire pour télécharger
 les dépendances et les modèles, ainsi que pour les mises à jour.
-Les documents sont traduits sur la machine. Les fichiers d’origine, les
+Sans service activé, la traduction est locale. Les fichiers d’origine, les
 résultats, le cache et les rapports peuvent contenir du texte privé.
 Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
 NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
+
+Connexion facultative à Groq et Microsoft
+1. Ouvrez la barre latérale puis « Connexions · Groq et Microsoft ».
+2. Dans Groq, collez la clé dans « Clé Groq ». Utilisez « Tester et activer
+   Groq ». Le test envoie une courte phrase fictive en anglais et vérifie
+   le résultat français. Gardez Microsoft déconnecté si vous ne l’utilisez pas.
+3. Déposez le livre et choisissez les langues et le format comme d’habitude.
+   Le bouton indique les services choisis. Le mode automatique est présélectionné
+   après la première activation. Un choix hors ligne antérieur reste prioritaire.
+4. Si vous souhaitez ensuite utiliser Microsoft, créez une ressource Translator
+   et indiquez sa clé ainsi que sa région, par exemple westeurope. Pour une
+   ressource globale, laissez la région vide. Utilisez « Tester et activer Microsoft ».
+   Vérifiez le niveau de la ressource et les limites de votre compte.
+
+Comment le mode automatique travaille
+• Groq seul traduit directement les documents courts éligibles avec GPT-OSS 120B.
+  Le seuil est de 5 500 caractères de texte admissible et 36 passages distincts,
+  chacun de 2 300 caractères au maximum. Le découpage se fait aux frontières
+  des phrases quand c’est possible. Sur un livre plus long, le moteur local
+  traduit d’abord, puis Groq relit en priorité les passages signalés et incertains.
+  La relecture couvre au plus trois lots de 16 passages et 4 700 caractères
+  cumulés par lot, original et proposition compris. La couverture réelle varie.
+• Microsoft reçoit le texte admissible par lots de 13 000 caractères maximum.
+  Une régulation espace les envois. Groq, si activé, relit des extraits.
+  Les passages contenant des éléments protégés ou des termes de glossaire
+  reconnus restent traités en local. Les formats sont reconstruits sur l’ordinateur.
+• Une réponse vide, mal alignée ou présentant des écarts de chiffres ou de
+  longueur suspects est écartée. PolyGLT utilise alors la version du premier
+  moteur ou lance la traduction locale pour les seuls passages manquants.
+  Les résultats valides sont mémorisés séparément pour chaque service.
+  Le rapport précise le parcours, les alertes et le nombre de passages retenus.
+• Si le service indique un bref délai après saturation, PolyGLT réessaie une fois.
+  En cas d’indisponibilité prolongée, le travail continue avec les ressources
+  restantes. Pendant une pause, la requête engagée peut se terminer. Après un
+  redémarrage, la reprise utilise uniquement les services du travail initial
+  qui sont encore autorisés et connectés. Les autres passages sont traités localement.
+
+Données et coût
+• Seuls les services activés reçoivent du texte. Ils peuvent recevoir tout le
+  texte d’un document court ou, pour Microsoft, le texte du livre par lots.
+  Groq reçoit également les propositions de traduction pour la relecture.
+  Le fichier, son nom, ses illustrations et les clés des autres services
+  ne sont pas joints à ces requêtes. Les textes peuvent être confidentiels.
+• Gardez vos clés privées. Sur Mac et Windows, « Mémoriser sur cet ordinateur »
+  utilise le coffre du système. Si le stockage échoue, la clé reste en mémoire
+  pour la session. « Déconnecter » demande sa suppression du coffre.
+  Le cache local et les rapports contiennent du texte. Protégez ces fichiers.
+• Dans Options avancées, choisissez Traitement puis Hors ligne pour les futurs
+  travaux. L’application mémorise ce choix. Une modification ne rappelle pas
+  une requête déjà envoyée. L’option de relecture OpenAI est distincte et payante.
+  Elle nécessite une autorisation explicite. La choisir ou choisir une IA locale
+  remplace le parcours Groq et Microsoft pour le travail concerné.
+• Utilisez un compte Groq gratuit et une ressource Microsoft Translator F0 pour
+  éviter un forfait payant. PolyGLT limite les tentatives de traduction à 90
+  requêtes Groq par jour et 1 950 000 caractères Microsoft par mois, par
+  installation et en temps UTC. Le compteur local exclut les tests de connexion.
+  Il ne connaît ni le forfait ni la consommation d’autres applications. Les
+  limites et les tarifs des fournisseurs priment. Vérifiez vos comptes.
+  https://console.groq.com/keys
+  https://console.groq.com/docs/rate-limits
+  https://azure.microsoft.com/fr-fr/pricing/details/translator/
 
 Lecture et qualité en version 1.6
 • La progression distingue lecture, reconnaissance, traduction et mise en page.
@@ -39,9 +100,9 @@ Lecture et qualité en version 1.6
   aussi une sélection de phrases courtes incertaines dans tous les formats.
   Les indices de confiance ne garantissent pas la justesse du sens.
 
-Relecture facultative dans tous les formats de traduction
-La traduction du document reste locale. Par défaut, aucun extrait ne quitte
-l’ordinateur. Une relecture cible jusqu’à 12 passages par livre et 12 500
+Autres possibilités de relecture dans tous les formats de traduction
+Les modes suivants permettent une relecture par fichier, par IA locale ou
+par OpenAI. Ces modes ciblent jusqu’à 12 passages par livre et 12 500
 caractères de texte source et traduit cumulés. Un passage de plus de 4 200
 caractères cumulés est exclu. Des erreurs peuvent subsister ailleurs.
 
@@ -56,10 +117,10 @@ caractères cumulés est exclu. Des erreurs peuvent subsister ailleurs.
   ou LM Studio et indiquez le nom exact du modèle installé sur l’ordinateur.
   Le serveur doit accepter les requêtes /v1/chat/completions sans authentification
   sur 127.0.0.1. Vérifiez qu’il utilise un modèle hors ligne et qu’il dispose
-  d’assez de mémoire. POLYGLOT ne bascule jamais automatiquement vers OpenAI.
+  d’assez de mémoire. PolyGLT ne bascule jamais automatiquement vers OpenAI.
 • OpenAI par API est un service payant distinct de ChatGPT. Indiquez une clé
   et autorisez l’envoi des extraits pour les documents sélectionnés. Une seule
-  requête par livre peut contenir du texte privé. POLYGLOT demande store=false
+  requête par livre peut contenir du texte privé. PolyGLT demande store=false
   et ne conserve la clé ni dans les travaux ni dans le rapport. Les règles du
   prestataire s’appliquent aux données envoyées. Le rapport affiche les jetons
   signalés par le service et une estimation en dollars pour GPT-5.4 mini ou
@@ -69,15 +130,15 @@ caractères cumulés est exclu. Des erreurs peuvent subsister ailleurs.
   de balises et de glossaire. Une réponse invalide ou un service indisponible
   laisse la traduction habituelle disponible. Interrompre la requête ne garantit
   pas son annulation chez le fournisseur. Les réglages de relecture du travail
-  sont en mémoire et sont perdus si vous fermez POLYGLOT avant la fin.
+  sont en mémoire et sont perdus si vous fermez PolyGLT avant la fin.
 
 Optimisations de la version 1.5
-• POLYGLOT règle le calcul sur le travail restant après lecture du cache.
+• PolyGLT règle le calcul sur le travail restant après lecture du cache.
   Quand le document le permet, il compare deux répartitions du travail CPU
   sur des phrases distinctes de longueur voisine, puis garde leurs traductions.
   Le réglage est local et peut varier selon le moteur et les langues.
 • Sous Windows ou Linux, si CTranslate2 dispose déjà de CUDA et d’une carte
-  NVIDIA compatible, POLYGLOT peut traiter les lots importants sur le GPU.
+  NVIDIA compatible, PolyGLT peut traiter les lots importants sur le GPU.
   En cas d’échec, le CPU reprend le lot. Aucun pilote n’est installé.
   Les détails figurent dans le rapport. Sur Mac, la traduction utilise le CPU.
 • Les documents terminés sans alerte avec cette version peuvent être repris
@@ -122,13 +183,13 @@ Historique des versions précédentes
 Les notes ci-dessous décrivent les anciennes versions. Pour les réglages actuels,
 utilisez les indications ci-dessus.
 
-POLYGLOT 0.3 — COSMOS — usage personnel non commercial
+PolyGLT 0.3 — COSMOS — usage personnel non commercial
 Python 3.11 recommandé. Windows : install_windows.bat puis launch_windows.bat. Mac : install_mac.command puis launch_mac.command (si nécessaire ouvrir Terminal et lancer bash suivi du chemin du fichier). Internet requis pour installer les dépendances et le modèle (~650 Mo). Ensuite le serveur local écoute uniquement 127.0.0.1. Aucun compte/API. Le modèle est une conversion tierce de NLLB-200, licence CC BY-NC 4.0, dépôt Adom4600/nllb-200-distilled-600M-ct2-int8. Le script d'installation effectue un essai réel allemand-français. Si cet essai échoue, ne pas considérer le moteur comme installé correctement.
 PDF -> TXT (pas de conservation de mise en page), EPUB -> EPUB (ressources conservées, texte traduit par nœud XML, limites de contexte et de mise en page), TXT -> TXT. OCR facultatif : installer Tesseract et les données deu+eng+fra séparément. Cache SQLite local, relancer le même document pour réutiliser les segments. Pas de garantie linguistique, notamment pour les langues peu dotées. Les tests inclus utilisent une fonction factice, pas le modèle. Windows/macOS et interface non exécutés dans le conteneur. Pas de binaire autonome.
 
 V0.3 : interface cosmique CSS, 110 étoiles, 4 météores, planète flottante, mode mouvement réduit. Aucun asset réseau. Tests documentaires : 9/9 réussis. Rendu Streamlit non testé (dépendance absente du conteneur).
 
-POLYGLOT 1.0 — moteur spécialisé et CPU
+PolyGLT 1.0 — moteur spécialisé et CPU
 - Conservez model/, .venv/ et cache.sqlite3 en remplaçant les fichiers du programme.
 - Centre de contrôle : Installer OPUS-MT (~155 Mo, connexion requise une fois).
 - Automatique/Rapide : OPUS-MT allemand → français si installé ; NLLB sinon.
@@ -139,18 +200,18 @@ POLYGLOT 1.0 — moteur spécialisé et CPU
 - Calibre 7.26 pour macOS Ventura ; inutile pour EPUB → EPUB.
 - OPUS-MT provient de Helsinki-NLP, conversion CTranslate2 de michaelfeil (Apache 2.0).
 
-POLYGLOT 1.3.2 — mise à jour possible même si raw.githubusercontent.com est bloqué
+PolyGLT 1.3.2 — mise à jour possible même si raw.githubusercontent.com est bloqué
 - Si le réseau bloque raw.githubusercontent.com (« No route to host »), la mise à jour passe par api.github.com. Chaque fichier reste vérifié par son empreinte SHA-256.
-- Mise à jour depuis le Terminal, si le bouton échoue : dans le dossier de POLYGLOT, .venv/bin/python updater.py
+- Mise à jour depuis le Terminal, si le bouton échoue : dans le dossier de PolyGLT, .venv/bin/python updater.py
 
-POLYGLOT 1.3.1 — moteurs accélérés et plus justes
+PolyGLT 1.3.1 — moteurs accélérés et plus justes
 - Plus rapide, même qualité (FLORES, écarts ≤ 0,13 chrF) : lots de 128 phrases au lieu de 64, passes de 1 024 segments, tokenisation mémorisée, décodage du texte 4 à 15 fois plus rapide (sortie identique). Livre complet allemand → français : NLLB 527 s → 451 s (−14,5 % ; −27 % depuis la 1.2.0), OPUS 107–111 s → 97–102 s. RAM : +0,05 à +0,09 Go.
 - Contrôle des nombres plus juste : « 11:35 pm » → « 23h35 », « 1200 GMT » → « 12h00 », « about 40 » → « une quarantaine » ne sont plus pris pour des erreurs. Moins de retraductions inutiles (tc-big anglais → français : 9 → 3 reprises, −11 % de temps) et moins de phrases signalées à tort. Une vraie omission (« 15 miles » disparu) reste signalée.
 - Typographie française : espace insécable avant : ; ! ? (« Il a dit : »), y compris pour les traductions déjà en cache ; les heures (10:30) et adresses web ne sont pas touchées.
 - Une reprise de phrase n'a plus droit à la longueur maximale que si la première réponse était tronquée : une boucle s'arrête plus tôt.
 - Mesurés et non retenus : plus d'hypothèses ou pénalités (répétition, longueur) pour OPUS (≤ +0,5 chrF pour 2 fois plus de temps), décodage MBR (+0,7 chrF mais 2,3 fois plus lent), combinaison OPUS + NLLB par consensus (−0,1 à +1,0 chrF selon la paire, deux modèles en mémoire), option GEMM « packed » de CTranslate2 (résultats contradictoires).
 
-POLYGLOT 1.3.0 — moteurs plus précis, version bilingue, phrases à relire
+PolyGLT 1.3.0 — moteurs plus précis, version bilingue, phrases à relire
 Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, cpu-profiles.json, glossaires/ sont conservés. Aucune nouvelle dépendance.
 - Anglais ↔ français : nouveaux moteurs OPUS-MT « tc-big » (~230 Mo chacun), nettement plus précis (chrF 72,2 au lieu de 68,4 en anglais → français ; 67,7 au lieu de 65,2 en français → anglais), un peu plus lents mais encore 3 à 4 fois plus rapides que NLLB. À installer depuis la bibliothèque ; les anciens moteurs anglais peuvent y être supprimés.
 - Moteur haute qualité facultatif NLLB 1.3B (~1,4 Go, ~3,6 Go de RAM) : mêmes 200 langues, +0,7 à +2,5 chrF mesurés face à NLLB 600M sur les 12 paires testées (lingala, kikongo, swahili compris). Utilisé en mode « Approfondi » seulement là où il bat le moteur spécialisé d'au moins 0,5 chrF, ou choisi à la main. Déconseillé si moins de 8 Go de RAM.
@@ -162,7 +223,7 @@ Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .ven
 - Testés et non retenus : moteurs OPUS-MT français ↔ lingala, kikongo, swahili (7 à 18 points chrF sous NLLB).
 Licences : tc-big = Helsinki-NLP (CC BY 4.0), conversion CTranslate2 craftwise (aucune licence déclarée par le dépôt de conversion) ; NLLB 1.3B = Meta (CC BY-NC 4.0), conversion OpenNMT. Révisions figées, téléchargées uniquement à la demande.
 
-POLYGLOT 1.2.0 — glossaires, phrases entières, bibliothèque de moteurs
+PolyGLT 1.2.0 — glossaires, phrases entières, bibliothèque de moteurs
 Mise à jour : Centre de contrôle → Rechercher une mise à jour. model/, .venv/, cache.sqlite3, cpu-profiles.json, glossaires/ sont conservés. Aucune nouvelle dépendance.
 Conservé de la 1.1.1 : OCR Apple Vision (macOS, sans installation) puis Tesseract, pages PDF illisibles marquées [PAGE n — …] au lieu d'être perdues, calibrage CPU automatique mémorisé, secours NLLB pour les phrases qu'un moteur spécialisé n'arrive pas à traduire, éléments protégés.
 - Glossaires universels (atelier « Glossaires ») : pour n'importe quelle paire de langues et n'importe quel domaine. Une entrée « source → cible » impose une traduction ; une cible vide interdit de traduire le terme (noms propres). Import/export CSV. Un terme écrit avec une majuscule est cherché en respectant la casse et une traduction imposée écrite avec une majuscule (Moi, Soi) doit la garder ; les formes fléchies sont reconnues (Wille, Willen, Willens). Chaque terme imposé est vérifié dans la traduction : s'il manque, il est réimposé (réécriture de la phrase source, puis remplacement direct), sinon le passage est signalé dans le rapport. Aucun glossaire n'est fourni d'office.

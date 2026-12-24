@@ -6,9 +6,9 @@ import streamlit as st
 from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
 from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,read_local_json,review_packet,read_edits
 ROOT=Path(__file__).resolve().parent
-st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='PolyGLT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text(encoding='utf-8').replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.6  ·  LIVRES</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>PolyGLT</span><small>1.7  ·  LIVRES</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -72,10 +72,104 @@ def setup(args,name):
  return not code
 def mb(n):return f'{n:.0f} Mo' if n<1000 else f'{n/1000:.1f} Go'.replace('.',',')
 
+from updater import service_secret,migrate_shortcut
+from workshop import check_service
+
+@st.cache_resource
+def desktop():
+ migrate_shortcut(ROOT)
+ return True
+desktop()
+
+PROVIDERS={'groq':'Groq','azure':'Microsoft'}
+secure=sys.platform in ('darwin','win32')
+if 'connections' not in st.session_state:
+ links={}
+ if secure:
+  for tag in PROVIDERS:
+   try:stored=service_secret(tag)
+   except Exception:
+    st.session_state['vault_warning']=True
+    continue
+   if stored:links[tag]=stored
+ st.session_state['connections']=links
+connections=st.session_state['connections']
+
+# A deliberate offline choice survives service changes, reruns and restarts.
+PREFERENCE=ROOT/'.polyGLT-route'
+ROUTES=('Automatique','Hors ligne','Groq uniquement','Microsoft uniquement')
+if 'choice_route' not in st.session_state:
+ try:
+  pref=PREFERENCE.read_text(encoding='utf-8').strip()
+  st.session_state['choice_route']=pref if pref in ROUTES else 'Hors ligne'
+ except FileNotFoundError:st.session_state['choice_route']='Automatique'
+ except (OSError,ValueError):st.session_state['choice_route']='Hors ligne'
+def remember_route():
+ route=st.session_state['route_widget']
+ st.session_state['choice_route']=route
+ try:
+  temp=PREFERENCE.with_suffix('.tmp')
+  temp.write_text(route,encoding='utf-8');os.replace(temp,PREFERENCE)
+ except OSError:st.session_state['save_route_error']=True
+
+def configure(tag):
+ name=PROVIDERS[tag]
+ if tag in connections:
+  st.success(name+' activé')
+  if tag=='azure':st.caption('Région · '+(connections[tag].get('region') or 'globale'))
+  if st.button('Déconnecter '+name,key='forget_'+tag):
+   st.session_state.pop('session_only_'+tag,None)
+   if secure:
+    try:service_secret(tag,'forget')
+    except Exception:st.session_state['vault_warning']=True
+   connections.pop(tag,None);queue().disconnect(tag)
+   st.rerun()
+  return
+ if tag=='groq':
+  st.caption('Groq traduit les textes courts ou relit une sélection de passages pour les livres. Utilisez votre clé du forfait gratuit.')
+  st.link_button('Mes clés Groq','https://console.groq.com/keys')
+ else:
+  st.caption('Facultatif. Microsoft Translator reçoit le texte à traduire par lots. Utilisez une ressource Translator au niveau gratuit F0. Un forfait payant peut être facturé.')
+  st.link_button('Portail Microsoft Azure','https://portal.azure.com/')
+ with st.form('setup_'+tag,clear_on_submit=True):
+  token=st.text_input('Clé '+name,type='password',max_chars=512,key='secret_'+tag)
+  region=''
+  if tag=='azure':
+   region=st.text_input('Région de la ressource',placeholder='global, westeurope…',max_chars=48,help='Laissez vide pour une ressource globale.').strip().lower()
+  remember=secure and st.checkbox('Mémoriser sur cet ordinateur',value=True,key='save_'+tag,help='La clé sera confiée au Trousseau macOS ou au Gestionnaire d’identifiants Windows.')
+  st.caption('Le test envoie une phrase fictive. Activer autorise le service pour les prochaines traductions en mode automatique. Les tarifs de votre compte s’appliquent.')
+  submit=st.form_submit_button('Tester et activer '+name)
+ if submit:
+  config={'key':token.strip()}
+  if tag=='azure':config['region']=region
+  with st.spinner('Test de traduction…'):error=check_service(tag,config)
+  if error:
+   st.error('Connexion impossible · '+error+'. Le mode local reste disponible.')
+  else:
+   st.session_state.pop('session_only_'+tag,None)
+   if remember:
+    try:service_secret(tag,'save',config)
+    except Exception:st.session_state['session_only_'+tag]=True
+   else:st.session_state['session_only_'+tag]=True
+   connections[tag]=config
+   st.session_state['connected']=name
+   st.rerun()
+
+if 'connected' in st.session_state:
+ st.success(st.session_state.pop('connected')+' · test réussi. Connexion activée.')
 with st.sidebar:
  st.subheader('Centre de contrôle')
  from updater import VERSION,check,install
  st.caption('Version '+VERSION)
+ with st.expander('Connexions · Groq et Microsoft'):
+  if st.session_state.get('vault_warning'):st.warning('Accès au coffre du système refusé. Vérifiez les autorisations du système et les clés enregistrées.')
+  tabs=st.tabs(list(PROVIDERS.values()))
+  for tab,tag in zip(tabs,PROVIDERS):
+   with tab:
+    configure(tag)
+    if tag in connections and st.session_state.get('session_only_'+tag):
+     st.info('Clé conservée en mémoire pour cette session seulement.')
+  st.caption('Les clés restent séparées des fichiers de travail. Vous pouvez revenir au mode hors ligne dans les options avancées.')
  st.write('Moteur universel NLLB : '+('présent' if (ROOT/'model/model.bin').is_file() else 'absent'))
  hw=diagnosis()
  with st.expander('Diagnostic matériel'):
@@ -184,11 +278,19 @@ else:
   choices=['Automatique','NLLB']+(['NLLB 1.3B'] if big else [])+(['OPUS-MT'] if has_specialist else [])
   selection=st.selectbox('Moteur',choices)
   auto=min(8,hw['physical'])
-  threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. POLYGLOT mesure la répartition des calculs pendant une traduction assez longue.')
+  threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. PolyGLT mesure la répartition des calculs pendant une traduction assez longue.')
   bilingual=st.checkbox('Version bilingue (EPUB, HTML) : chaque paragraphe original suivi de sa traduction',help='Pour étudier ou relire. L’original est affiché en plus pâle ; la table des matières reste dans la langue cible.')
   ocr=st.checkbox('OCR des pages PDF numérisées',value=bool(ocr_backend()),disabled=not ocr_backend(),help=ocr_backend() or 'Aucun moteur OCR détecté')
+  selected=dict(connections)
+  if connections:
+   if 'route_widget' not in st.session_state:st.session_state['route_widget']=st.session_state['choice_route']
+   route=st.selectbox('Traitement',ROUTES,key='route_widget',on_change=remember_route,help='Automatique utilise uniquement les services que vous avez activés. Le moteur local prend le relais au besoin.')
+   selected={k:v for k,v in connections.items() if route in ('Automatique',PROVIDERS[k]+' uniquement')}
+   if st.session_state.get('save_route_error'):st.warning('Choix mémorisé pour cette session seulement.')
+   if not selected and route not in ('Automatique','Hors ligne'):st.caption('Le service choisi est déconnecté. Traduction locale.')
   assistant=None;ready=True
-  aid=st.selectbox('Relecture facultative',['Aucune connexion','IA locale','OpenAI par API'],help='Pour relire sans API, utilisez le fichier de relecture dans le rapport après traduction.')
+  aid=st.selectbox('Relecture facultative',['Selon le traitement','IA locale','OpenAI par API'],help='Pour relire sans API, utilisez le fichier de relecture dans le rapport après traduction.')
+  if aid!='Selon le traitement' and selected:st.caption('Cette relecture utilise la traduction locale. Groq et Microsoft sont désactivés pour ce travail.')
   if aid=='IA locale':
    st.caption('Seul le serveur sur cet ordinateur sera contacté. Choisissez un modèle installé hors ligne. Le serveur gère lui-même ses connexions.')
    server=st.selectbox('Serveur',['Ollama','LM Studio','Autre serveur compatible OpenAI'])
@@ -228,10 +330,21 @@ else:
  if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs (barre latérale).')
  if any(Path(f.name).suffix.lower()=='.pdf' for f in files) and target in ('Même format que le livre','pdf'):
   st.caption('Les pages scannées sont reconnues et remises en page lorsque leur structure le permet. Les pages complexes sont conservées avec une traduction en annexe si elles sont lisibles.')
- if st.button('Traduire',disabled=not files or not ready,type='primary'):
+ if assistant or src==dst:selected={}
+ launch='Traduire'
+ if selected:
+  names=' + '.join(PROVIDERS[k] for k in ('azure','groq') if k in selected)
+  launch='Traduire avec '+names
+  if len(selected)==2:
+   st.caption('Microsoft reçoit le texte à traduire. Groq reçoit des extraits pour relecture ou le texte court si Microsoft est indisponible. Repli local automatique.')
+  elif 'groq' in selected:
+   st.caption('Groq reçoit les textes courts à traduire. Pour les livres, le moteur local traduit et Groq relit les passages prioritaires. Repli local automatique.')
+  else:st.caption('Le texte à traduire est envoyé à Microsoft par lots. Repli local automatique.')
+ elif connections and not assistant:st.caption('Hors ligne · aucun texte transmis.')
+ if st.button(launch,disabled=not files or not ready,type='primary'):
   entries=glossary_load(gloss) if gloss!='Aucun' else []
   for f in files:
-   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss),assistant=assistant)
+   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss),assistant=assistant,services=selected)
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
   if assistant and assistant['mode']=='openai':
    st.session_state['review_round']=st.session_state.get('review_round',0)+1
@@ -242,6 +355,8 @@ else:
    jid=j['id'];done,total=j['done'],j['total'];el=j['elapsed']
    with st.container(border=True):
     head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
+    if j.get('services'):
+     head=head.rsplit(' · ',1)[0]+' · Auto · '+' + '.join(PROVIDERS.get(k,'') for k in j['services'])
     st.markdown(head)
     phase_active=j['status']=='en cours' and j.get('stage_total',0)>0
     if phase_active:
@@ -258,17 +373,33 @@ else:
     if j['error']:st.error(j['error'])
     c=st.columns(4)
     if j['status'] in ('en cours','en attente') and c[0].button('Pause',key='p'+jid):queue().pause(jid);st.rerun()
-    if j['status'] in ('en pause','interrompu','erreur','annulé') and c[0].button('Reprendre',key='r'+jid):queue().resume(jid);st.rerun()
+    if j['status'] in ('en pause','interrompu','erreur','annulé') and c[0].button('Reprendre',key='r'+jid):queue().resume(jid,services=selected);st.rerun()
     if j['status'] in ('en cours','en attente','en pause','interrompu') and c[1].button('Annuler',key='c'+jid):queue().cancel(jid);st.rerun()
     if j['status']!='en cours' and c[2].button('Retirer',key='x'+jid):queue().remove(jid);st.rerun()
     if j['status']=='terminé' and Path(j['result']).is_file():
      c[3].download_button('Enregistrer',Path(j['result']).read_bytes(),file_name=Path(j['result']).name,key='d'+jid)
     rep=j.get('report') or {}
+    network=rep.get('en_ligne') or {}
+    if network and j['status']=='terminé':
+     counts=rep.get('stats',{})
+     summary=[]
+     for key,title in [('Traduction Microsoft','Microsoft · passages traduits'),('Traduction Groq','Groq · passages traduits'),('Relecture Groq','Groq · passages relus'),('corrections Groq','corrections Groq')]:
+      if counts.get(key):summary.append(f'{title} {counts[key]}')
+     if summary:st.caption('   /   '.join(summary))
+     elif not network.get('alertes'):
+      st.caption('Traitement local · aucune proposition en ligne retenue.' if counts.get('requêtes Groq') or counts.get('requêtes Microsoft') else 'Traitement local · aucun passage compatible à envoyer.')
+     for warning in network.get('alertes',[]):st.warning(warning)
     if rep.get('performance',{}).get('document_reused'):
      st.caption('Traduction locale vérifiée et réutilisée. Le rapport décrit la traduction initiale.')
     if rep.get('stats'):
      with st.expander('Rapport de contrôle'):
       s=rep['stats'];perf=rep.get('performance',{})
+      if network:
+       st.write(' → '.join(network.get('parcours',[])))
+       if s.get('requêtes Groq') or s.get('cache Groq'):
+        st.caption(f"Groq · {s.get('requêtes Groq',0)} requête(s) · {s.get('jetons Groq',0)} jetons indiqués · {s.get('cache Groq',0)} en cache · {s.get('passages écartés Groq',0)} écartés")
+       if s.get('requêtes Microsoft') or s.get('cache Microsoft'):
+        st.caption(f"Microsoft · {s.get('caractères Microsoft',0)} caractères · {s.get('cache Microsoft',0)} en cache · {s.get('passages écartés Microsoft',0)} écartés")
       if 'jetons entrée API' in s:
        cost=f" · environ {s['estimation USD']:.5f} USD hors taxes au tarif standard de décembre 2026" if 'estimation USD' in s else ''
        st.caption(f"API · {s['jetons entrée API']} jetons en entrée · {s['jetons sortie API']} en sortie{cost}")
@@ -342,7 +473,7 @@ else:
       st.session_state['gl'+jid]=name
     regloss=st.session_state.get('gl'+jid) or j['options'].get('glossary_name')
     if j['status']=='terminé' and regloss and (ROOT/'jobs'/(jid+Path(j['name']).suffix.lower())).is_file() and st.button(f'Retraduire avec le glossaire « {regloss} » à jour',key='g'+jid):
-     queue().again(jid,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun()
+     queue().again(jid,services=selected,glossary=glossary_load(regloss),glossary_name=regloss);st.rerun()
     pairs=ROOT/'jobs'/(jid+'.pairs.json')
     if j['status']=='terminé' and pairs.is_file() and st.toggle('Aperçu bilingue',key='b'+jid):
      data=[list(x)+[None]*(3-len(x)) for x in read_local_json(pairs)];c1,c2=st.columns([3,1])

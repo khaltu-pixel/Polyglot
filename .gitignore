@@ -7,3 +7,7 @@ jobs/
 traductions/
 cpu-profiles.json
 glossaires/
+
+.polyGLT-route*
+.env
+.streamlit/secrets.toml
