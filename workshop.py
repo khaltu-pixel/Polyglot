@@ -93,9 +93,9 @@ def _ooxml_translate(raw,fn,kind,stats=None):
  tree=etree.fromstring(raw,parser);cfg=OOXML[kind];ns=cfg['ns']
  done=set()
  for p in list(tree.iter(_q(ns,cfg['p']))):
-  if _ooxml_paragraph(p,cfg,fn,stats):done.update(id(t) for t in p.iter(_q(ns,cfg['t'])))
+  if _ooxml_paragraph(p,cfg,fn,stats):done.update(p.iter(_q(ns,cfg['t'])))
  for t in tree.iter(_q(ns,cfg['t'])):          # everything else: run by run, as before
-  if id(t) not in done and _has_letters(t.text):
+  if t not in done and _has_letters(t.text):
    lead=t.text[:len(t.text)-len(t.text.lstrip())];trail=t.text[len(t.text.rstrip()):]
    t.text=lead+fn(_norm(t.text))+trail
    if (lead or trail) and kind=='docx':t.set(XML_SPACE,'preserve')
@@ -708,6 +708,12 @@ def pdf_render(data,plans,table,dst,report,stop,stage=None,outline=None):
    translated=_page_text(scan,table) if scan else '\n\n'.join((r[6][0] if r[6] else '')+table.get(r[0],r[0])+('  '+r[6][2] if r[6] else '') for r in runs)
    first=len(doc)+1
    _pdf_supplement(doc,i+1,translated,dst)
+   # Links in the margin allow a round trip without disturbing the original ink.
+   try:
+    for source,dest in [(i,first-1),(len(doc)-1,min(i+1,len(plans)-1))]:
+     page=doc[source]
+     page.insert_link(dict(kind=fitz.LINK_GOTO,**{'from':fitz.Rect(0,0,page.rect.width,22 if source==i else 48)},page=dest,to=fitz.Point(0,0)))
+   except (RuntimeError,ValueError,TypeError):report['stats']['renvois indisponibles']+=1
    report['pdf'].append({'page':i+1,'status':'appendix','reason':f'Page originale conservée. Traduction à partir de la page {first}.'})
    report['stats']['pages en annexe']+=1
   if outline:
@@ -723,6 +729,11 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
  """Two passes over the document: collect unique texts, translate them, write them back by lookup."""
  report=report if report is not None else new_report()
  ext=ext.lower().lstrip('.')
+ metrics=report.setdefault('_document',{})
+ metrics.update(bytes=len(data),characters=0,paragraphs=0,sentences=0)
+ if ext=='pdf':
+  import fitz
+  with fitz.open(stream=data,filetype='pdf') as f:metrics['pages']=len(f)
  engine.pdf_notices=[]
  keep_layout=ext=='pdf' and target=='pdf'
  if ext=='pdf' and not keep_layout:
@@ -731,15 +742,27 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
   engine.pdf_notices=report['pdf']=notices
   data,ext=text.encode(),'txt'
  segments=[];seen=set()
- def collect(t):
+ def remember(t):
   if t not in seen:seen.add(t);segments.append(t)
   return t
+ def collect(t):
+  paragraphs.add(t)
+  metrics['characters']+=len(t)
+  metrics['paragraphs']+=1
+  metrics['sentences']+=len(split_sentences(t)[0])
+  return remember(t)
+ fragments=set();paragraphs=set()
+ def collect_fragment(t):
+  fragments.add(t);return remember(t)
+ collect.style_fragment=collect_fragment
  if keep_layout:
   plans,chains,outline=pdf_plan(data,ocr,src,collect,report,stop,stage,getattr(engine,'cache',None))
   engine.pdf_notices=report['pdf']
   if beam<3:report['_headings']=[label for _,label in outline.values() if len(label)<=120][:64]
  elif ext=='epub':epub(data,collect,dst,collect_only=True)
  else:transform(data,ext,collect,dst,ocr,collect_only=True)
+ report['_fragments']=fragments-paragraphs
+ metrics.update(unique_segments=len(segments),segment_characters=sum(map(len,segments)))
  if stage:stage('Traduction du premier lot',0,0)
  if services and src!=dst:
   client=Online(services,engine,src,dst,report,stage,stop)
@@ -756,10 +779,14 @@ def translate_document(data,ext,engine,src,dst,beam,progress,ocr=False,report=No
  scored=sorted((c,a,b) for a,b in zip(segments,outs) if (c:=conf.get(a)) is not None)
  report['relire']=[{'source':a,'sortie':b,'confiance':c} for c,a,b in scored[:max(1,len(scored)//20)]] if len(scored)>=20 else []
  report['terminologie']=terminology(segments,outs,src,getattr(engine,'glossary',None),dst)
+ if stage:stage('Reconstruction du document',0,0)
  if keep_layout:
   _repartition(chains,table)
   return pdf_render(data,plans,table,dst,report,stop,stage,outline)
- return transform(data,ext,table.__getitem__,dst,ocr,report['stats'],src,bilingual)
+ from core import ALIGNMENTS
+ ctx=ALIGNMENTS.set(report.get('_alignment'))
+ try:return transform(data,ext,table.__getitem__,dst,ocr,report['stats'],src,bilingual)
+ finally:ALIGNMENTS.reset(ctx)
 
 _CAPITALISED_NOUNS={'deu','ltz'}         # every noun is capitalised: names cannot be told apart
 def terminology(sources,targets,src,glossary=None,dst=None):
@@ -1014,14 +1041,21 @@ def _second_read(settings,o,table,conf,report,stage,stop):
   if key not in changes:continue
   found+=1;c=changes[key]
   if b==c:continue
-  if not _valid_revision(a,b,c,o.get('glossary'),src,dst):stats['corrections écartées']+=1;continue
+  if not _valid_revision(a,b,c,o.get('glossary'),src,dst):
+   stats['corrections écartées']+=1
+   reason=(quality_problem(a,c) if c else 'vide') or (
+    'lignes' if len(c.splitlines())!=len(b.splitlines()) else 'nombres' if _numbers(c)!=_numbers(b) else
+    'balisage' if PROTECTED.findall(c)!=PROTECTED.findall(b) or re.findall(r'<[^>]+>',c)!=re.findall(r'<[^>]+>',b) else
+    'écart' if len(c)>max(80,len(b)*2) or len(c)<len(b)*.48 else 'glossaire')
+   report.setdefault('_checks',[]).append(dict(service=mode,event='reject',item=found,reason=reason))
+   continue
   table[a]=c;conf.pop(a,None)
   stats['corrections appliquées']+=1
  if mode=='file' and found<len(changes):stats['corrections écartées']+=len(changes)-found
 
 # Automatic online assistance. Only an explicit, in-memory selection can make a request.
 # The same module ships to older installations with a fixed updater allowlist.
-import sqlite3
+import sqlite3,math,random,email.utils
 from core import (bcp47,needs_model,quality_problem,restore_typography,PAGE_MARK,
                   glossary_rules,glossary_hits,term_present,_numbers,_SPOKEN_TIME,_spoken_time)
 
@@ -1037,7 +1071,10 @@ Use natural idiomatic wording and preserve the author's meaning, tense, register
 Maintain terminology across related paragraphs. Preserve names, numbers, formulas and line breaks.
 Never summarize, explain, invent, censor or join entries. Return one item per input id, exactly once,
 in input order, with the full translation in text. If a draft is present, check it against the source
-and correct errors, omissions and awkward wording. Keep a good draft unchanged. Return JSON only."""
+and correct errors, omissions and awkward wording. Keep a good draft unchanged. Use adjacent entries
+as context when related. Preserve technical distinctions, negation, modality and idiomatic sense.
+Do not translate isolated words literally if context indicates a specialist term. Keep all digits,
+dates and units. Do not copy diagnostic hints into the text or introduce markdown. Return JSON only."""
 _AZ_LANG={'zho_Hans':'zh-Hans','zho_Hant':'zh-Hant','arb_Arab':'ar','por_Latn':'pt',
           'nob_Latn':'nb','pes_Arab':'fa','ukr_Cyrl':'uk','srp_Cyrl':'sr-Cyrl',
           'cat_Latn':'ca','bul_Cyrl':'bg','hrv_Latn':'hr','slk_Latn':'sk','slv_Latn':'sl',
@@ -1047,8 +1084,40 @@ _AZ_LANG={'zho_Hans':'zh-Hans','zho_Hant':'zh-Hant','arb_Arab':'ar','por_Latn':'
 
 class ServiceError(Exception):
  """Only predefined labels can reach the UI. Never log the body or request headers."""
- def __init__(self,reason,wait=0):
-  self.reason=reason;self.wait=wait;super().__init__(reason)
+ def __init__(self,reason,wait=0,status=0,code=0,kind='invalid'):
+  self.reason=reason;self.wait=wait;self.status=status;self.code=code;self.kind=kind
+  super().__init__(reason)
+
+class Answers(list):
+ """HTTP metadata lives on the result, never in the provider configuration."""
+ metered=None
+ projections=()
+ remaining=None
+ reset=0.
+
+def _retry_after(res):
+ raw=str(res.getheader('Retry-After','')).strip()
+ if re.fullmatch(r'[0-9]{1,12}(?:[.][0-9]+)?',raw):return float(raw)
+ try:return max(0,email.utils.parsedate_to_datetime(raw).timestamp()-time.time())
+ except (TypeError,ValueError,OverflowError,OSError):pass
+ ms=str(res.getheader('x-ms-retry-after-ms',''))
+ return int(ms)/1000 if re.fullmatch('[0-9]{1,12}',ms) else 0.
+
+def _failure(provider,res):
+ n=res.status;code=0
+ try:
+  err=json.loads(res.read(16384))['error'].get('code')
+  if provider=='azure' and re.fullmatch(str(n)+'[0-9]{3}',str(err)):code=int(err)
+ except Exception:pass
+ reason,kind={
+   401:('clé ou région invalide','auth'),403:('accès refusé','auth'),
+   408:('délai dépassé','timeout'),429:('débit temporairement limité','rate'),
+   413:('lot trop grand','size'),503:('indisponibilité temporaire','server')
+ }.get(n,('service indisponible','server') if n>=500 else ('requête ou langue non prise en charge','invalid'))
+ if code==403001:reason,kind='quota gratuit épuisé selon Microsoft','exhausted'
+ if code in (400050,400072):reason,kind='taille du lot refusée','size'
+ return ServiceError(f'{reason} (HTTP {n}'+(f' · {code}' if code else '')+')',_retry_after(res),n,code,kind)
+
 
 def _online_post(provider,settings,rows,src,dst):
  import http.client
@@ -1061,13 +1130,13 @@ def _online_post(provider,settings,rows,src,dst):
   headers['Authorization']='Bearer '+token
   prompt={'source':src,'target':dst,'passages':rows}
   body=dict(model=_GROQ_MODEL,stream=False,reasoning_effort='low',temperature=.1,
-            max_completion_tokens=3100,response_format=_GROQ_FORMAT,
+            max_completion_tokens=3800,response_format=_GROQ_FORMAT,
             messages=[dict(role='system',content=_GROQ_RULES),
                       dict(role='user',content=json.dumps(prompt,ensure_ascii=False))])
  elif provider=='azure':
   host='api.cognitive.microsofttranslator.com'
   path='/translate?'+urlencode({'api-version':'3.0','from':_AZ_LANG.get(src,bcp47(src)),
-                                'to':_AZ_LANG.get(dst,bcp47(dst)),'textType':'plain'})
+                                'to':_AZ_LANG.get(dst,bcp47(dst)),'textType':'plain','includeAlignment':'true'})
   headers['Ocp-Apim-Subscription-Key']=token
   if token.startswith('gsk_'):raise ServiceError('utilisez une clé Microsoft')
   region=settings.get('region','').strip().lower()
@@ -1081,28 +1150,27 @@ def _online_post(provider,settings,rows,src,dst):
   try:
    conn.request('POST',path,body=json.dumps(body,ensure_ascii=False).encode(),headers=headers)
    res=conn.getresponse()
-   if res.status!=200:
-    if res.status==429:
-     retry=res.getheader('Retry-After','')
-     raise ServiceError('quota atteint',float(retry) if re.fullmatch(r'\d{1,5}(?:\.\d+)?',retry) else 0)
-    if res.status in (401,403):raise ServiceError('clé, région ou accès refusé')
-    if res.status in (400,404,413,422):raise ServiceError('modèle, langue ou requête non pris en charge')
-    raise ServiceError('service indisponible')
-   raw=res.read(1000001)
-   if len(raw)>1000000:raise ServiceError('réponse trop longue')
+   if res.status!=200:raise _failure(provider,res)
+   raw=res.read(4000001)
+   if len(raw)>4000000:raise ServiceError('réponse trop longue',kind='size')
    data=json.loads(raw)
   finally:conn.close()
   if provider=='azure':
    if not isinstance(data,list) or len(data)!=len(rows):raise ServiceError('réponse incomplète')
-   out=[]
+   out=Answers();out.projections=[]
+   billed=str(res.getheader('X-metered-usage',''))
+   if re.fullmatch(r'[0-9]{1,8}',billed):out.metered=int(billed)
    for obj in data:
     t=obj['translations'][0]
     if t['to'].casefold()!=_AZ_LANG.get(dst,bcp47(dst)).casefold():raise ServiceError('langue inattendue')
     out.append(t['text'])
+    out.projections.append((t.get('alignment') or {}).get('proj',''))
    usage=0
   else:
    choice=data['choices'][0]
-   if choice['finish_reason']!='stop':raise ServiceError('réponse interrompue')
+   if choice['finish_reason']!='stop':
+    err=ServiceError('réponse interrompue',status=200,kind='size' if choice['finish_reason']=='length' else 'invalid')
+    err.tokens=int((data.get('usage') or {}).get('total_tokens',0));raise err
    items=json.loads(choice['message']['content'])['items']
    if not isinstance(items,list) or len(items)!=len(rows):raise ServiceError('réponse incomplète')
    by_id={}
@@ -1110,12 +1178,18 @@ def _online_post(provider,settings,rows,src,dst):
     n=item['id']
     if type(n)!=int or n in by_id:raise ServiceError('alignement invalide')
     by_id[n]=item['text']
-   out=[by_id[r['id']] for r in rows]
+   out=Answers(by_id[r['id']] for r in rows)
+   rem=str(res.getheader('x-ratelimit-remaining-tokens',''))
+   if re.fullmatch('[0-9]{1,10}',rem):out.remaining=int(rem)
+   reset=str(res.getheader('x-ratelimit-reset-tokens',''))
+   units={'h':3600,'m':60,'s':1,'ms':.001}
+   out.reset=sum(float(n)*units[u] for n,u in re.findall(r'([0-9.]+)(ms|[hms])',reset) if n.count('.')<=1 and n!='.')
    usage=int((data.get('usage') or {}).get('total_tokens',0))
   if not all(isinstance(t,str) for t in out):raise ServiceError('texte invalide')
   return out,usage
  except ServiceError:raise
- except (OSError,http.client.HTTPException):raise ServiceError('connexion indisponible') from None
+ except TimeoutError:raise ServiceError('délai de réponse dépassé',kind='timeout') from None
+ except (OSError,http.client.HTTPException):raise ServiceError('connexion indisponible',kind='network') from None
  except (AttributeError,IndexError,KeyError,ValueError,TypeError,OverflowError,RecursionError):
   raise ServiceError('réponse invalide') from None
 
@@ -1134,20 +1208,34 @@ def _eligible(text,rules):
  # Glossary enforcement and literal placeholders are owned by the local engine.
  return not any(glossary_hits(rule,text) for rule in rules)
 
-def _check_online(original,result,dst,draft=None):
- if not result or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]',result):return
- if PROTECTED.search(result) or re.search(r'<[^>]+>|\bZX\d+\b|\x60\x60\x60',result):return
+TIERS={'F0':2000000,'S1':40000000,'S2':40000000,'S3':120000000,'S4':200000000}
+def _validate(original,result,dst,draft=None):
+ def fail(code):return None,code
+ if not isinstance(result,str) or not result.strip():return fail('vide')
+ if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]',result):return fail('contrôle')
+ if PROTECTED.search(result) or re.search(r'<[^>]+>|\bZX\d+\b|\x60\x60\x60',result):return fail('balisage')
  a=original.strip();v=result.strip()
- if not v or len(v)>max(45,3*len(a)) or len(v.splitlines())!=len(a.splitlines()):return
+ if len(v)>max(45,3*len(a)):return fail('ajout')
+ # Unwrap incidental hard wraps in prose only. Never collapse structured source lines.
+ if len(a.splitlines())==1 and len(v.splitlines())>1:
+  if re.search(r'\n\s*\n|[\n\r]\s*([-*#•]|\d+[.)])',v) or len(a)<65:return fail('lignes')
+  v=' '.join(v.splitlines())
+ if len(v.splitlines())!=len(a.splitlines()):return fail('lignes')
  if dst=='fra_Latn' and _SPOKEN_TIME.search(a):
-  if any(_spoken_time(m) not in ' '.join(v.split()) for m in _SPOKEN_TIME.finditer(a)):return
+  if any(_spoken_time(m) not in ' '.join(v.split()) for m in _SPOKEN_TIME.finditer(a)):return fail('heure')
   a=_SPOKEN_TIME.sub(_spoken_time,a)
- if _numbers(a)!=_numbers(v) or quality_problem(a,v):return
- if a.casefold()==v.casefold() and len(a.split())>1:return
+ if _numbers(a)!=_numbers(v):return fail('nombres')
+ problem=quality_problem(a,v)
+ if problem:return fail(problem)
+ if a.casefold()==v.casefold() and len(a.split())>1:return fail('inchangé')
  if draft and draft!=original and quality_problem(original,draft) is None:
-  if len(v)<len(draft.strip())*.50 or len(v)>max(60,len(draft.strip())*1.8):return
+  if len(v)<len(draft.strip())*.50 or len(v)>max(60,len(draft.strip())*1.8):return fail('écart')
+  if len(a)>100 and len(split_sentences(a)[0])>=3 and len(split_sentences(v)[0])==1 and len(v)<.75*len(draft):return fail('omission')
  v=restore_typography(a,v,dst)
- return original[:len(original)-len(original.lstrip())]+v+original[len(original.rstrip()):]
+ return original[:len(original)-len(original.lstrip())]+v+original[len(original.rstrip()):],None
+
+def _check_online(original,result,dst,draft=None):
+ return _validate(original,result,dst,draft)[0]
 
 def _online_wait(seconds,stop,stage,label):
  end=time.monotonic()+seconds
@@ -1156,7 +1244,7 @@ def _online_wait(seconds,stop,stage,label):
   delay=end-time.monotonic()
   if delay<=0:return
   if stage:stage(f'{label} · reprise dans {int(delay)+1} s',0,0)
-  time.sleep(min(.45,delay))
+  time.sleep(min(.8,delay))
 
 class Online:
  """Per-job routing and local checkpoints, shared by every document format."""
@@ -1165,7 +1253,18 @@ class Online:
   self.info=report.setdefault('en_ligne',dict(parcours=[],alertes=[]))
   self.stage=stage;self.stop=stop;self.cache=getattr(engine,'cache',None)
   self.rules=glossary_rules(getattr(engine,'glossary',None),src,dst)
-  self.off=set();self.az_next=0.
+  self.current='Traduction';self.completed=0;self.count=1
+  self.off=set();self.report=report
+  self.tier=services.get('azure',{}).get('tier','F0')
+  if self.tier not in TIERS:self.tier='F0'
+  self.lock=threading.RLock()
+  self.live=self.info.setdefault('mesures',{})
+  self.events=self.info.setdefault('journal',[])
+  self.rejects=set();self.sequence=0
+  self.throttle=1.;self.defer={};self.token_reset=0
+  self.review_limit=3;self.gcalls=0
+  self.project=report.setdefault('_alignment',{})
+  self.live.update(tier=self.tier if 'azure' in services else 'off')
  def note(self,provider,reason):
   self.off.add(provider)
   self.info['alertes'].append(_SERVICE_NAMES[provider]+' · '+reason+'. PolyGLT poursuit avec les autres ressources disponibles.')
@@ -1180,90 +1279,332 @@ class Online:
     for i in range(0,len(keys),400):
      ks=keys[i:i+400]
      found.update(db.execute('select k,v from assisted where k in ('+','.join('?'*len(ks))+')',ks))
-  except sqlite3.Error:pass
+  except sqlite3.Error:self.log('local','cache_error',reason='meter')
   return found
  def remember(self,rows):
   if not self.cache or not rows:return
   try:
    with sqlite3.connect(self.cache,timeout=3) as db:
     db.executemany('insert or replace into assisted(k,v) values(?,?)',rows)
-  except sqlite3.Error:pass
- def reserve(self,p,cost):
-  # Guardrails for this installation, independent of plan and other clients.
-  # Reserve before posting, including unsuccessful attempts, and fail closed.
-  if not self.cache:raise ServiceError('compteur indisponible')
-  stamp=time.strftime('%Y-%m-%d' if p=='groq' else '%Y-%m',time.gmtime())
-  limit=90 if p=='groq' else 1950000
+  except sqlite3.Error:self.log('local','cache_error',reason='meter')
+ def log(self,p,event,**values):
+  with self.lock:
+   self.events.append(dict(service=p,event=event,**values))
+ def announce(self,label,i=0,total=0):
+  if self.stage:self.stage(label,i,total)
+ def wait(self,p,seconds,reason,description):
+  if seconds<=0:return
+  if seconds>=5 and p=='azure' and self.tier=='F0' and hasattr(self,'prework'):
+   before=time.monotonic()
+   self.prework(seconds)
+   seconds=max(0,seconds-(time.monotonic()-before))
+  t=time.monotonic()
   try:
-   with sqlite3.connect(self.cache,timeout=3) as db:
-    db.execute('create table if not exists assisted_meter(k text primary key, n integer not null)')
-    db.execute('begin immediate')
-    k=p+stamp
-    n=db.execute('select n from assisted_meter where k=?',(k,)).fetchone()
-    if (n[0] if n else 0)+cost>limit:raise ServiceError('plafond local atteint')
-    db.execute('insert or replace into assisted_meter values (?,?)',(k,cost+(n[0] if n else 0)))
-  except sqlite3.Error:raise ServiceError('compteur indisponible') from None
- def request(self,p,rows):
-  label=_SERVICE_NAMES[p];cost=sum(len(r['source']) for r in rows)
-  for attempt in range(2):
-   if p=='azure' and self.az_next>time.monotonic():
-    _online_wait(self.az_next-time.monotonic(),self.stop,self.stage,'Régulation Microsoft')
+   def interrupt():
+    return (self.stop and self.stop()) or not self.active(p)
+   _online_wait(seconds,interrupt,self.stage,description)
+  except Interrupted:
+   if not self.active(p):raise ServiceError('connexion désactivée')
+   raise
+  finally:
+   ms=round((time.monotonic()-t)*1000)
+   self.log(p,'wait',reason=reason,ms=ms)
+   with self.lock:self.stats['attente ms '+_SERVICE_NAMES[p]]+=ms
+
+ def reserve(self,p,cost):
+  """Reserve in a short atomic transaction shared by workers, jobs and restarts.
+  Never hold a SQLite or UI lock during an HTTP request or a wait."""
+  if not self.cache:raise ServiceError('compteur indisponible',kind='meter')
+  while True:
    if self.stop and self.stop():raise Interrupted('Traduction suspendue')
    if not self.active(p):raise ServiceError('connexion désactivée')
-   self.reserve(p,1 if p=='groq' else cost)
-   self.stats['requêtes '+label]+=1
-   if p=='azure':self.az_next=time.monotonic()+cost/530
    try:
+    with sqlite3.connect(self.cache,timeout=4) as db:
+     db.execute('begin immediate')
+     db.execute('create table if not exists assisted_meter(k text primary key, n integer not null)')
+     db.execute('create table if not exists flow18(id integer primary key autoincrement,t real,n integer)')
+     db.execute('create table if not exists cooldown18(p text primary key,t real)')
+     now=time.time()
+     is_ms=p=='azure'
+     stamp=time.strftime('%Y-%m' if is_ms else '%Y-%m-%d',time.gmtime(now))
+     k=p+stamp if not is_ms or self.tier=='F0' else p+'paid'+stamp
+     limit=(2000000 if self.tier=='F0' else None) if is_ms else 90
+     n=(db.execute('select n from assisted_meter where k=?',(k,)).fetchone() or (0,))[0]
+     if is_ms:self.live.update(month=n,remaining=max(0,limit-n) if limit else None)
+     if limit and n+cost>limit:
+      raise ServiceError('plafond local '+('mensuel F0' if is_ms else 'journalier Groq')+' atteint',kind='budget')
+     until=(db.execute('select t from cooldown18 where p=?',(p,)).fetchone() or (0,))[0]
+     pause=until-now;why='retry';label=_SERVICE_NAMES[p]+' · délai après incident'
+     if is_ms:
+      db.execute('delete from flow18 where t<=?',(now-3600,))
+      for span,capacity in [(60,int(TIERS[self.tier]//60*self.throttle)),(3600,TIERS[self.tier])]:
+       if cost>capacity:raise ServiceError('lot à subdiviser',kind='size')
+       series=list(db.execute('select t,n from flow18 where t>? order by t',(now-span,)))
+       used=sum(x[1] for x in series)
+       self.live['minute' if span==60 else 'hour']=used
+       for at,chars in series:
+        if used+cost<=capacity:break
+        used-=chars
+        if at+span-now>pause:
+         pause=at+span-now;why='minute' if span==60 else 'hour'
+         label='Débit local Microsoft '+self.tier+' · fenêtre '+('de 60 s' if span==60 else 'horaire')
+     if pause<=0:
+      db.execute('insert or replace into assisted_meter values (?,?)',(k,n+cost))
+      ticket=None
+      if is_ms:
+       ticket=db.execute('insert into flow18(t,n) values(?,?)',(now,cost)).lastrowid
+      return k,ticket
+    if pause>95:raise ServiceError('délai de reprise prolongé',pause,kind='deferred')
+    self.wait(p,pause+.015,why,label)
+   except sqlite3.Error:raise ServiceError('compteur indisponible',kind='meter') from None
+
+ def settle(self,p,ticket,cost,billed,delay=0):
+  # A confirmed refusal is not billed. Unknown outcomes keep the reservation.
+  k,row=ticket
+  try:
+   with sqlite3.connect(self.cache,timeout=4) as db:
+    db.execute('begin immediate')
+    if delay:
+     db.execute('insert into cooldown18 values(?,?) on conflict(p) do update set t=max(t,excluded.t)',(p,time.time()+delay))
+    if row is not None:
+     db.execute('update assisted_meter set n=max(0,n+?) where k=?',(billed-cost,k))
+     db.execute('update flow18 set n=? where id=?',(billed,row))
+     n=db.execute('select n from assisted_meter where k=?',(k,)).fetchone()[0]
+     minute,hour=db.execute('select coalesce(sum(case when t>? then n else 0 end),0),coalesce(sum(n),0) from flow18 where t>?',(time.time()-60,time.time()-3600)).fetchone()
+     self.live.update(month=n,minute=minute,hour=hour,remaining=max(0,2000000-n) if self.tier=='F0' else None)
+  except sqlite3.Error:raise ServiceError('compteur indisponible',kind='meter') from None
+
+ def request(self,p,rows):
+  label=_SERVICE_NAMES[p];cost=sum(len(r['source']) for r in rows)
+  for attempt in range(5):
+   if not self.active(p):raise ServiceError('connexion désactivée')
+   if p=='groq':
+    if self.gcalls>=self.review_limit:raise ServiceError('budget de relecture atteint',kind='budget')
+    self.wait(p,self.token_reset-time.monotonic(),'tokens','Groq · renouvellement des jetons')
+   reserved=self.reserve(p,1 if p=='groq' else cost)
+   with self.lock:
+    self.stats['requêtes '+label]+=1;self.sequence+=1;seq=self.sequence
+    if p=='groq':self.gcalls+=1
+    if attempt:self.stats['nouvelles tentatives '+label]+=1
+   self.announce(self.current+' · envoi '+str(seq),self.completed+1,self.count)
+   start=time.monotonic()
+   try:
+    if not self.active(p) or (self.stop and self.stop()):
+     self.settle(p,reserved,cost,0)
+     if not self.active(p):raise ServiceError('connexion désactivée',kind='disabled')
+     raise Interrupted('Traduction suspendue')
     values,tokens=_online_post(p,self.services[p],rows,self.src,self.dst)
-    if p=='groq':self.stats['jetons Groq']+=tokens
-    else:self.stats['caractères Microsoft']+=cost
-    return values
+    if len(values)!=len(rows):raise ServiceError('réponse incomplète')
    except ServiceError as e:
-    if attempt or not 0<e.wait<=4:raise
-    _online_wait(e.wait,self.stop,self.stage,label)
+    if e.kind=='disabled':raise
+    retry=e.kind in ('network','server','timeout','rate') or e.wait>0 and not e.status
+    delay=0
+    if retry:
+     delay=e.wait or (min(60,4*(2**attempt)) if e.kind=='rate' else min(15,2**attempt))+random.uniform(0,.35)
+    if p=='groq':self.stats['jetons Groq']+=getattr(e,'tokens',0)
+    self.log(p,'error',batch=seq,tokens=getattr(e,'tokens',0),status=e.status,code=e.code,reason=e.kind,attempt=attempt+1,
+             chars=cost,items=len(rows),ms=round(1000*(time.monotonic()-start)),retry_ms=round(delay*1000))
+    refused=e.status in (400,401,403,404,413,422,429)
+    self.settle(p,reserved,cost,0 if refused else cost,delay)
+    if not refused and p=='azure':self.stats['caractères incertains Microsoft']+=cost
+    if e.kind=='rate' and p=='azure':self.throttle=max(.5,self.throttle*.8)
+    if not retry:raise
+    advised=e.wait>0
+    e.wait=delay
+    if attempt>=4 or delay>95 or (p=='groq' and (delay>65 or self.gcalls>=self.review_limit)):raise
+    self.wait(p,delay,'retry' if advised else ('rate' if e.status==429 else 'network'),
+              label+' · '+e.reason+(' · délai du service' if advised else ' · nouvelle tentative locale'))
+    continue
+   ms=round(1000*(time.monotonic()-start))
+   billed=getattr(values,'metered',None)
+   self.settle(p,reserved,cost,cost if billed is None else billed)
+   with self.lock:
+    if p=='groq':
+     self.stats['jetons Groq']+=tokens
+     rem=getattr(values,'remaining',None)
+     if rem is not None and rem<max(500,tokens) and 0<getattr(values,'reset',0)<=60:
+      self.token_reset=time.monotonic()+values.reset*max(0,tokens-rem)/max(1,8000-rem,tokens-rem)
+    else:
+     self.stats['caractères Microsoft']+=cost if billed is None else billed
+     self.stats['caractères '+('estimés' if billed is None else 'mesurés')+' Microsoft']+=cost if billed is None else billed
+     self.throttle=min(1.,self.throttle+.05)
+    self.log(p,'success',batch=seq,status=200,chars=cost,items=len(rows),ms=ms,tokens=tokens,
+             billed=billed if billed is not None else -1,attempt=attempt+1)
+   return values,seq
+
+ def _batch(self,p,group,review,depth=0):
+  if not group:return {}
+  if not self.active(p):
+   self.log(p,'fallback',reason='disabled',items=len(group));return {}
+  if self.stop and self.stop():raise Interrupted('Traduction suspendue')
+  label=_SERVICE_NAMES[p]
+  if self.defer.get(p,0)>time.time():
+   self.log(p,'fallback',reason='deferred',items=len(group))
+   return {}
+  rows=[dict(id=j,source=a,**({'draft':b} if review else {})) for j,(a,b,k) in enumerate(group,1)]
+  try:values,seq=self.request(p,rows)
+  except Interrupted:raise
+  except ServiceError as e:
+   if e.kind=='size' and len(group)>1 and depth<8:
+    mid=len(group)//2
+    self.log(p,'split',reason='size',items=len(group))
+    return {**self._batch(p,group[:mid],review,depth+1),**self._batch(p,group[mid:],review,depth+1)}
+   if e.kind=='budget' and p=='azure' and self.live.get('remaining'):
+    # Fill the last part of the free allowance without splitting a sentence.
+    left=self.live['remaining'];fits=[]
+    for item in group:
+     if len(item[0])<=left:fits.append(item);left-=len(item[0])
+    if fits and len(fits)<len(group):
+     self.log(p,'fallback',reason='budget',items=len(group)-len(fits))
+     self.info['alertes'].append('Microsoft · solde local F0 insuffisant pour tout le lot.')
+     return self._batch(p,fits,review,depth+1)
+   self.log(p,'fallback',reason=e.kind,items=len(group),status=e.status,code=e.code)
+   if e.kind in ('deferred','timeout','network','rate','server','size','invalid') and (e.kind!='invalid' or not e.status):
+    if e.wait:self.defer[p]=time.time()+e.wait
+    self.info['alertes'].append(label+' · '+e.reason+'. Lot confié au moteur de secours ou conservé.')
+   else:self.note(p,e.reason)
+   return {}
+  except Exception:
+   self.log(p,'fallback',reason='internal',items=len(group))
+   self.note(p,'incident interne');return {}
+  memo=[];result={};projections=[];refused=[]
+  with self.lock:
+   self.stats['réponses '+label]+=len(values)
+   if review:self.stats['corrections proposées Groq']+=sum(b.strip()!=v.strip() for (a,b,k),v in zip(group,values))
+  for j,((a,b,k),v) in enumerate(zip(group,values),1):
+   checked,reason=_validate(a,v,self.dst,b)
+   if review and v.strip()==b.strip():
+    self.stats['validation Groq']+=1
+   if not checked:
+    with self.lock:
+     self.stats['passages écartés '+label]+=1
+     self.rejects.add(a)
+     if p=='azure':refused.append((k,reason,time.time()))
+     self.log(p,'reject',reason=reason,batch=seq,item=j,chars=len(a),length=len(v or ''))
+    continue
+   result[a]=checked;memo.append((k,checked))
+   if p=='azure' and j<=len(getattr(values,'projections',())):
+    proj=values.projections[j-1]
+    if proj and isinstance(proj,str) and len(v)==len(checked) and _norm(v)==_norm(checked):
+     self.project[a]=(checked,proj);projections.append((k,proj))
+  self.remember(memo)
+  if refused:
+   try:
+    with sqlite3.connect(self.cache,timeout=3) as db:
+     db.execute('create table if not exists refused18(k text primary key,reason text,t real)')
+     db.executemany('insert or replace into refused18 values(?,?,?)',refused)
+     db.execute('delete from refused18 where t<?',(time.time()-3600,))
+   except sqlite3.Error:self.log(p,'cache_error',reason='meter')
+  if projections:
+   try:
+    with sqlite3.connect(self.cache,timeout=3) as db:
+     db.execute('create table if not exists mapping18(k text primary key,v text)')
+     db.executemany('insert or replace into mapping18 values(?,?)',projections)
+   except sqlite3.Error:self.log(p,'cache_error',reason='meter')
+  return result
+
  def run(self,p,texts,drafts=None):
-  review=drafts is not None
+  review=drafts is not None;azure=p=='azure'
   label=_SERVICE_NAMES[p];purpose='Relecture' if review else 'Traduction'
-  key_name=purpose+' '+label
+  key_name=self.current=purpose+' '+label
   self.info['parcours'].append(key_name)
-  limit=13000 if p=='azure' else (4700 if review else 2700)
-  count=180 if p=='azure' else 16
-  # Cap generative calls even on large multi-file imports. Budget applies on warm runs too.
-  max_batches=3 if p=='groq' else float('inf')
-  groups=[];group=[];length=0
+  limit=(16650 if self.tier=='F0' else 40000) if azure else (4650 if review else 2700)
+  count=1000 if azure else 16
+  candidates=[]
   for a in texts:
    b=drafts[a] if review else ''
-   if not _eligible(a,self.rules) or (review and PROTECTED.search(b)):continue
+   if not _eligible(a,self.rules) or (review and PROTECTED.search(b)):
+    self.log(p,'skip',reason='protected',chars=len(a));continue
+   if review and a in self.report.get('_fragments',set()):continue
+   if len(a)+len(b)>limit or (not azure and len(a)>2300):
+    self.log(p,'skip',reason='size',chars=len(a));continue
+   key=_digest(json.dumps(['cloud-1',_GROQ_MODEL if not azure else 'ms-v3',self.src,self.dst,a,b],ensure_ascii=False).encode())
+   candidates.append((a,b,key))
+  result={};hits=self.cached([k for a,b,k in candidates])
+  prior={}
+  if azure and self.cache:
+   try:
+    with sqlite3.connect(self.cache,timeout=3) as db:
+     if db.execute("select 1 from sqlite_master where type='table' and name='refused18'").fetchone():
+      prior=dict(db.execute('select k,reason from refused18 where t>?',(time.time()-3600,)))
+   except sqlite3.Error:self.log(p,'cache_error',reason='meter')
+  if hits and azure:
+   try:
+    with sqlite3.connect(self.cache,timeout=3) as db:
+     keys=list(hits)
+     for i in range(0,len(keys),400):
+      ks=keys[i:i+400]
+      for k,proj in db.execute('select k,v from mapping18 where k in ('+','.join('?'*len(ks))+')',ks):
+       hits[k]=(hits[k],proj)
+   except sqlite3.Error:pass
+  groups=[];group=[];length=0
+  # A cached review belongs to the same selection and consumes no request.
+  chosen=0;used=0;part=0
+  for a,b,k in candidates:
+   if not azure and review:
+    if chosen>=count or used+len(a)+len(b)>limit:part+=1;used=chosen=0
+    if part>=self.review_limit:
+     self.stats['hors budget Groq']+=1;continue
+    chosen+=1;used+=len(a)+len(b)
+   h=hits.get(k);proj=None
+   if isinstance(h,tuple):h,proj=h
+   if isinstance(h,str) and _check_online(a,h,self.dst,b):
+    if proj:self.project[a]=(h,proj)
+    result[a]=h;self.stats['cache '+label]+=1
+    continue
+   if k in prior:
+    self.stats['rejets mémorisés Microsoft']+=1;self.rejects.add(a)
+    from updater import _REASONS
+    self.log(p,'skip',reason=prior[k] if prior[k] in _REASONS else 'invalid',chars=len(a));continue
    n=len(a)+len(b)
-   if n>limit or (p=='groq' and len(a)>2300):continue
    if group and (len(group)>=count or length+n>limit):
     groups.append(group);group=[];length=0
-    if len(groups)>=max_batches:break
-   key=_digest(json.dumps(['cloud-1',_GROQ_MODEL if p=='groq' else 'ms-v3',self.src,self.dst,a,b],ensure_ascii=False).encode())
-   group.append((a,b,key));length+=n
+   group.append((a,b,k));length+=n
   if group:groups.append(group)
-  result={};hits=self.cached([key for group in groups for a,b,key in group])
-  for i,group in enumerate(groups,1):
-   if self.stop and self.stop():raise Interrupted('Traduction suspendue')
-   missing=[]
-   for a,b,k in group:
-    if isinstance(hits.get(k),str) and _check_online(a,hits[k],self.dst,b):
-     result[a]=hits[k];self.stats['cache '+label]+=1
-    else:missing.append((a,b,k))
-   if not missing or not self.active(p):continue
-   if self.stage:self.stage(key_name+' · lot',i,len(groups))
-   rows=[dict(id=j,source=a,**({'draft':b} if review else {})) for j,(a,b,k) in enumerate(missing,1)]
-   try:values=self.request(p,rows)
-   except Interrupted:raise
-   except ServiceError as e:self.note(p,e.reason);continue
-   except Exception:self.note(p,'service indisponible');continue
-   memo=[]
-   for (a,b,k),v in zip(missing,values):
-    checked=_check_online(a,v,self.dst,b)
-    if not checked:self.stats['passages écartés '+label]+=1;continue
-    result[a]=checked;memo.append((k,checked))
-   self.remember(memo)
+  if not azure:
+   self.stats['hors budget Groq']+=sum(map(len,groups[self.review_limit:]))
+   groups=groups[:self.review_limit]
+   # Keep relative order of selected paragraphs; never mix identifiers across lots.
+   if review:
+    idx={a:i for i,a in enumerate(drafts)}
+    for g in groups:g.sort(key=lambda t:idx[t[0]])
+  if azure and not groups and self.cache:
+   try:
+    with sqlite3.connect(self.cache,timeout=3) as db:
+     k=('azure' if self.tier=='F0' else 'azurepaid')+time.strftime('%Y-%m',time.gmtime())
+     n=(db.execute('select n from assisted_meter where k=?',(k,)).fetchone() or (0,))[0]
+     self.live.update(month=n,remaining=max(0,2000000-n) if self.tier=='F0' else None)
+   except sqlite3.Error:pass
+  self.log(p,'route',reason='review' if review else 'primary',items=sum(map(len,groups)))
+  self.count=len(groups);self.completed=0
+  self.started=time.monotonic();self.total_chars=sum(len(a) for g in groups for a,_,_ in g)
+  self.live.update(service=p,done=0,total=self.total_chars,cpm=0,eta_s=None,accepted=0,start=time.time())
+  self.announce(key_name)
+  def finish(g,r):
+   if azure and not r and self.defer.get(p,0)>time.time() and hasattr(self,'rescue'):
+    self.rescue(g)
+   result.update(r);self.completed+=1
+   self.live['done']+=sum(len(a) for a,b,k in g)
+   self.live['accepted']+=sum(map(len,r))
+   dt=max(.001,time.monotonic()-self.started);done=self.live['done']
+   speed=done/dt
+   if azure:speed=min(speed,TIERS[self.tier]*self.throttle/3600)
+   left=self.total_chars-done
+   self.live.update(cpm=round(self.live['accepted']*60/dt),eta_s=round(left/max(1,speed)))
+   self.announce(key_name+' · lots traités',self.completed,len(groups))
+  if azure and self.tier!='F0' and len(groups)>1:
+   from concurrent.futures import ThreadPoolExecutor
+   # Two simultaneous in-flight requests only on an explicitly selected paid tier.
+   with ThreadPoolExecutor(max_workers=2) as pool:
+    for i in range(0,len(groups),2):
+     futures=[(g,pool.submit(self._batch,p,g,review)) for g in groups[i:i+2]]
+     for g,f in futures:finish(g,f.result())
+  else:
+   for g in groups:finish(g,self._batch(p,g,review))
   self.stats[key_name]+=len(result)
+  self.info['alertes']=list(dict.fromkeys(self.info['alertes']))
+  if azure and self.stats['rejets mémorisés Microsoft']:
+   self.info['alertes'].append('Microsoft · propositions refusées il y a moins d’une heure non redemandées. Reprise locale.')
   if self.stats['passages écartés '+label]:
    self.info['alertes'].append(label+' · certaines propositions ont échoué aux contrôles. Les passages concernés restent traités par le moteur de départ ou le moteur local.')
   return result
@@ -1289,38 +1630,108 @@ class Online:
  def _route(self,segments,engine,beam,progress,report):
   eligible=[a for a in dict.fromkeys(segments) if _eligible(a,self.rules)]
   primary={};direct=False
+  self.stats['hors ligne requis']+=len(segments)-len(eligible)
+  self.stats['admissibles']+=len(eligible)
+  rescued={};prefetched={};perf=Counter()
+  def local_chunk(pending,label):
+   self.announce(label)
+   def update(n,total):self.announce(label,n,total)
+   headings=report.get('_headings')
+   values=engine.translate_many(pending,self.src,self.dst,beam,update,report=report,stop=self.stop)
+   if headings:report['_headings']=headings
+   if len(values)!=len(pending):raise ValueError('Traduction locale incomplète')
+   for k in ('inference_calls','model_segments','cache_hits','inference_seconds','retries'):
+    perf[k]+=getattr(engine,'stats',{}).get(k,0)
+   return dict(zip(pending,values))
   if eligible and self.active('azure'):
+   # A prolonged outage is processed in small LOCAL chunks. Re-evaluate the
+   # circuit before the next chunk instead of committing the rest of the book.
+   def rescue(group):
+    pending=[a for a,_,_ in group if a not in rescued]
+    if not pending:return
+    rescued.update(local_chunk(pending,'Microsoft temporairement indisponible · aide locale'))
+    self.log('local','route',reason='deferred',items=len(pending))
+    self.stats['secours temporaire']+=len(pending)
+   self.rescue=rescue
+   # Only precompute work already reserved for the local engine. Never launch
+   # a second translation of the pending Microsoft lot or alter glossary context.
+   chosen=set(eligible)
+   from collections import deque
+   waiting=deque(a for a in segments if a not in chosen and len(a)<=600)
+   def prework(seconds):
+    if not waiting or self.rules or report.get('_headings'):return
+    pending=[];budget=min(2500,round(seconds*50))
+    while waiting and len(waiting[0])<=budget and len(pending)<64:
+     pending.append(waiting.popleft());budget-=len(pending[-1])
+    if not pending:return
+    before=time.monotonic()
+    prefetched.update(local_chunk(pending,'Traduction locale pendant la régulation Microsoft'))
+    self.log('local','route',reason='overlap',items=len(pending),ms=round(1000*(time.monotonic()-before)))
+    self.stats['passages anticipés']+=len(pending)
+    self.announce('Microsoft · vérification du débit')
+   self.prework=prework
    primary=self.run('azure',eligible)
-  if (not primary and eligible and self.active('groq') and len(eligible)<=36
+  if (not primary and not rescued and eligible and self.active('groq') and len(eligible)<=36
       and sum(map(len,eligible))<=5500 and max(map(len,eligible))<=2300):
    direct=True;primary=self.run('groq',eligible)
-  local=[a for a in segments if a not in primary]
-  table=dict(primary)
+  local=[a for a in segments if a not in primary and a not in rescued and a not in prefetched]
+  table=dict(primary);table.update(rescued);table.update(prefetched)
+  if prefetched:self.info['parcours'].append('Travail local pendant la régulation')
+  if rescued:self.info['parcours'].append('Secours local temporaire')
+  self.stats['passages locaux']+=len(local)+len(rescued)+len(prefetched)
   if local:
    self.info['parcours'].append('Traduction locale')
+   self.log('local','route',reason='remaining',items=len(local))
    if self.stage:self.stage('Traduction locale',0,0)
-   def forward(n,total):progress(n+len(primary),len(segments))
+   def forward(n,total):progress(n+len(primary)+len(rescued)+len(prefetched),len(segments))
    values=engine.translate_many(local,self.src,self.dst,beam,forward,report=report,stop=self.stop)
    if len(values)!=len(local):raise ValueError('Traduction locale incomplète')
    table.update(zip(local,values))
+   if perf:
+    if not hasattr(engine,'stats'):engine.stats={}
+    for k,v in perf.items():engine.stats[k]=engine.stats.get(k,0)+v
   else:
-   engine.stats={'fraction':1.,'model_segments':0,'inference_calls':0}
+   if perf:engine.stats={**getattr(engine,'stats',{}),**perf}
+   elif not rescued:engine.stats={'fraction':1.,'model_segments':0,'inference_calls':0}
    progress(len(segments),len(segments))
   self.stats['segments']+=len(primary)
+  table={a:table[a] for a in segments}
   if self.active('groq') and eligible and not direct:
    conf=report.setdefault('confiance',{})
    flagged={issue.get('source') for issue in report['issues']}
    def priority(a):
     if a in flagged or (flagged and any(t in flagged for _,t in split_sentences(a)[0])):return (0,0)
-    if a==table[a] and len(a)>24 or quality_problem(a,table[a]):return (1,0)
-    return (2,conf[a]) if a in conf else (3,-min(len(a),650))
+    if a in self.rejects or (a==table[a] and len(a)>24) or quality_problem(a,table[a]):return (1,0)
+    # Prefer plausible omissions, OCR artefacts and suspect register over raw length.
+    v=table[a]
+    if len(a)>70 and (len(v)<.65*len(a) or len(v)>1.85*len(a) or abs(v.count('.')-a.count('.'))>=2):return (2,0)
+    if re.search(r'[a-z][A-Z][a-z]|[�□]|\b(\w{4,})\s+\1\b',v):return (2,1)
+    if a in conf:return (3,conf[a])
+    return (4,-min(len(a),600))
    ranked=sorted(eligible,key=priority)
+   self.review_limit=min(18,max(3,math.ceil(len(eligible)/100),math.ceil(sum(map(len,eligible))/30000)))
+   self.stats['budget lots Groq']=self.review_limit
    revisions=self.run('groq',ranked,table)
    for a,b in revisions.items():
     if b!=table[a]:
      table[a]=b;conf.pop(a,None);self.stats['corrections Groq']+=1
+    else:self.stats['inchangés Groq']+=1
   if self.stop and self.stop():raise Interrupted('Traduction suspendue')
   return table
+
+from updater import Telemetry,RunTrace
+
+def _phase_id(label,trace):
+ if 'reprise dans' in label:return 'azure' if 'Microsoft' in label else 'groq' if 'Groq' in label else trace.stage
+ if 'locale' in label or 'local temporaire' in label:return 'local'
+ if 'Groq' in label:return 'groq'
+ if 'Microsoft' in label:return 'azure'
+ if 'Reconstruction' in label or label.startswith('Mise en page'):return 'layout'
+ if 'Conversion' in label:return 'convert'
+ if 'Enregistrement' in label:return 'save'
+ if 'corrections' in label or 'Relecture' in label:return 'review'
+ if 'premier lot' in label:return 'translate'
+ return 'read'
 
 class Queue:
  def __init__(self,root,engine_factory):
@@ -1328,11 +1739,19 @@ class Queue:
   self.dir.mkdir(exist_ok=True);self.out.mkdir(exist_ok=True)
   self.engine_factory=engine_factory;self.lock=threading.RLock();self.wake=threading.Event()
   self.jobs={};self.live={};self.assist={};self.services={}
+  self.telemetry=Telemetry(self.root)
   for f in sorted(self.dir.glob('*.json')):
    if f.name.endswith('.pairs.json'):continue
    try:job=read_local_json(f)
    except (OSError,ValueError):continue
-   if job.get('status') in ('en cours','en attente'):job['status']='interrompu'   # app was closed
+   if not isinstance(job,dict) or job.get('id')!=f.stem or not re.fullmatch('[a-zA-Z0-9_-]+',f.stem):continue
+   if job.get('status') in ('en cours','en attente'):
+    job['status']='interrompu'
+    if 'trace_id' not in job:self.telemetry.begin(job)
+    point=job.pop('checkpoint',{})
+    self.telemetry.save(job,'interrompu',point,cause='restart')
+    try:self._save(job)
+    except OSError:self.telemetry.message='Écriture du travail interrompu impossible'
    self.jobs[job['id']]=job
   self.thread=threading.Thread(target=self._loop,daemon=True,name='polyGLT-queue');self.thread.start()
  def _save(self,job):
@@ -1342,6 +1761,7 @@ class Queue:
            created=time.time(),done=0,total=0,elapsed=0.0,error='',result='',report=None)
   selection={p:dict(v) for p,v in (services or {}).items() if p in _SERVICE_NAMES and v.get('key') and not assistant}
   if selection:job['services']=list(selection)
+  self.telemetry.begin(job)
   (self.dir/(job['id']+Path(name).suffix.lower())).write_bytes(data)
   with self.lock:
    self.jobs[job['id']]=job;self._save(job)
@@ -1353,14 +1773,17 @@ class Queue:
  def pause(self,jid):
   with self.lock:
    j=self.jobs[jid]
-   if j['status']=='en attente':j['status']='en pause';self._save(j)
+   if j['status']=='en attente':
+    j['status']='en pause';self.telemetry.save(j,'en pause',{},cause='pause');self._save(j)
    elif j['status']=='en cours':self.live[jid]='en pause'
  def cancel(self,jid):
   with self.lock:
    j=self.jobs[jid]
    if j['status']=='en cours':self.live[jid]='annulé'
    elif j['status']!='terminé':
-    self.services.pop(jid,None);self.assist.pop(jid,None);j['status']='annulé';self._save(j)
+    self.services.pop(jid,None);self.assist.pop(jid,None)
+    if j['status']!='en attente' and j['status']!='annulé':self.telemetry.begin(j)
+    j['status']='annulé';self.telemetry.save(j,'annulé',{},cause='cancel');self._save(j)
  def disconnect(self,provider):
   with self.lock:
    for svc in self.services.values():svc.pop(provider,None)
@@ -1370,6 +1793,7 @@ class Queue:
    if j['status'] in ('en pause','interrompu','erreur','annulé'):
     if services is not None and j.get('services'):
      self.services[jid]={k:dict(v) for k,v in services.items() if k in j['services'] and k in _SERVICE_NAMES}
+    self.telemetry.begin(j)
     j['status']='en attente';j['error']='';self._save(j);self.wake.set()
  def again(self,jid,services=None,**changes):
   """New job on the same source file (e.g. with an updated glossary). Unchanged sentences come from the cache."""
@@ -1386,12 +1810,27 @@ class Queue:
  def _next(self):
   with self.lock:
    for j in sorted(self.jobs.values(),key=lambda j:j['created']):
-    if j['status']=='en attente':j['status']='en cours';self._save(j);return j
+    if j['status']=='en attente':
+     j['status']='en cours'
+     try:self._save(j)
+     except OSError:
+      j.update(status='erreur',error='Impossible de sauvegarder le travail sur le disque.')
+      self.telemetry.save(j,'erreur',{},cause='io')
+      continue
+     return j
  def _loop(self):
   while True:
    job=self._next()
    if not job:self.wake.wait(2);self.wake.clear();continue
-   self._run(job)
+   try:self._run(job)
+   except Exception:
+    # Preserve the queue even if a damaged legacy job cannot be loaded.
+    with self.lock:
+     job.update(status='erreur',error='Traitement interrompu. Vérifiez le dossier de travail.')
+     self.services.pop(job['id'],None);self.assist.pop(job['id'],None)
+     self.telemetry.save(job,'erreur',{},cause='unexpected')
+     try:self._save(job)
+     except OSError:pass
  def _reuse(self,key,target):
   # Prefer the exact export. A native output can feed another export, never chain conversions.
   with self.lock:
@@ -1416,17 +1855,37 @@ class Queue:
    assistant=self.assist.pop(jid,None);services=self.services.get(jid,{})
    if job.get('services') and not services:
     report['en_ligne']={'parcours':['Traduction locale'],'alertes':['Services désactivés pour cette reprise. Traitement local.']}
+  trace=RunTrace();cause='none';last_checkpoint=start
+  report['_active']=list(services)+([assistant.get('mode')] if assistant else [])
+  job.pop('online_live',None)
   def review(table,conf,rep):
    if assistant:_second_read(assistant,o,table,conf,rep,phase,stop)
   reused=None
   src_file=self.dir/(jid+Path(job['name']).suffix.lower())
+  def checkpoint():
+   nonlocal last_checkpoint
+   if self.telemetry.enabled and job.get('trace_collect') and time.monotonic()-last_checkpoint>25:
+    last_checkpoint=time.monotonic()
+    job['checkpoint']={'stats':dict(report['stats']),'_document':dict(report.get('_document',{})),
+     '_stages':dict(trace.times),'en_ligne':{'mesures':dict(report.get('en_ligne',{}).get('mesures',{})),
+      'journal':list(report.get('en_ligne',{}).get('journal',[]))},'_active':report.get('_active',[])}
+    try:self._save(job)
+    except OSError:self.telemetry.message='Point de reprise indisponible'
   def phase(label,page=0,count=0):
    with self.lock:
+    trace.tick(_phase_id(label,trace))
+    live=report.get('en_ligne',{}).get('mesures')
+    if live and trace.stage in ('azure','groq'):
+     job['online_live']=dict(live,at=time.time(),used=report['stats']['caractères Microsoft'],tokens=report['stats']['jetons Groq'])
+    else:job.pop('online_live',None)
+    checkpoint()
     job.update(phase=label,stage_page=page,stage_total=count,elapsed=base+time.monotonic()-start)
   def progress(done,total):
    frac=engine.stats.get('fraction',done/max(1,total)) if hasattr(engine,'stats') else done/max(1,total)
    elapsed=time.monotonic()-translation_start
    with self.lock:
+    trace.tick('local' if trace.stage=='local' else trace.stage)
+    job.pop('online_live',None);checkpoint()
     if services and total:frac=done/total
     job.update(done=done,total=total,stage_total=0,elapsed=base+time.monotonic()-start,
                fraction=frac,phase='Mise en page…' if done==total else '',
@@ -1435,13 +1894,15 @@ class Queue:
   try:
    with self.lock:job.update(done=0,total=0,stage_total=0,fraction=0.,eta=None,phase='Préparation du moteur local…')
    data=src_file.read_bytes();suffix=Path(job['name']).suffix
+   report['_document']={'bytes':len(data)}
    target=o.get('target') if o.get('target') in CONVERT_OUTPUT else None
    key=_document_key(self.root,data,suffix,o)
    reused=None if assistant or job.get('services') else self._reuse(key,target)
    if stop():raise Interrupted('Traduction suspendue')
    if reused:
     previous,out,ext,pairs=reused
-    report=previous['report']
+    trace.tick('reuse')
+    report=dict(previous['report'],_document=dict(previous['report'].get('document',{})),_active=[])
     with self.lock:job.update(done=previous['total'],total=previous['total'],fraction=1.,phase='Traduction locale vérifiée…')
     export=previous.get('export')
    else:
@@ -1464,14 +1925,26 @@ class Queue:
    phase('Enregistrement…')
    name=f"{Path(job['name']).stem}_{o['dst']}{ext}";dest=self.out/name;n=1
    while dest.exists():dest=self.out/f"{Path(job['name']).stem}_{o['dst']}-{n}{ext}";n+=1
+   report['_target']=ext.lstrip('.')
+   report.setdefault('_document',{})['output_bytes']=len(out)
+   if ext=='.pdf':
+    try:
+     import fitz
+     with fitz.open(stream=out,filetype='pdf') as pdf:report['_document']['output_pages']=len(pdf)
+    except Exception:pass
    dest.write_bytes(out)
    (self.dir/(jid+'.pairs.json')).write_bytes(pairs)
    if not assistant and not job.get('services') and _reusable(report):
     job.update(document_key=key,extension=ext,export=export,converter=_converter_id() if export else None,
                result_hash=_digest(out),pairs_hash=_digest(pairs))
    status,job['result'],job['error']='terminé',str(dest),''
-  except Interrupted:status=self.live.get(jid,'en pause')
-  except Exception as ex:status='erreur';job['error']=f'{type(ex).__name__}: {ex}';traceback.print_exc()
+  except Interrupted:
+   status=self.live.get(jid,'en pause');cause='cancel' if status=='annulé' else 'pause'
+  except Exception as ex:
+   status='erreur';job['error']=f'{type(ex).__name__}: {ex}'
+   cause=('io' if isinstance(ex,OSError) else 'memory' if isinstance(ex,MemoryError) else
+          'format' if isinstance(ex,(ValueError,zipfile.BadZipFile,etree.XMLSyntaxError)) else
+          'engine' if engine is None else 'runtime' if isinstance(ex,RuntimeError) else 'unexpected')
   with self.lock:
    if assistant:
     if status=='en pause':
@@ -1480,5 +1953,8 @@ class Queue:
    if status!='en pause':self.services.pop(jid,None)
    self.live.pop(jid,None)
    job['status']=status;job['elapsed']=base+time.monotonic()-start
-   job['report']={'en_ligne':report.get('en_ligne',{}),'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'relire':report.get('relire',[])[:300],'pdf':report.get('pdf',[]),'performance':{'document_reused':True,'inference_calls':0,'model_segments':0} if reused else dict(getattr(engine,'stats',{}) or {})}
-   self._save(job)
+   job.pop('checkpoint',None);job.pop('online_live',None)
+   job['report']={'document':dict(report.get('_document',{})),'en_ligne':report.get('en_ligne',{}),'stats':dict(report['stats']),'issues':report['issues'][:500],'terminologie':report.get('terminologie',[]),'relire':report.get('relire',[])[:300],'pdf':report.get('pdf',[]),'performance':{'document_reused':True,'inference_calls':0,'model_segments':0} if reused else dict(getattr(engine,'stats',{}) or {})}
+   self.telemetry.save(job,status,report,trace,job['report']['performance'],cause)
+   try:self._save(job)
+   except OSError:self.telemetry.message='Écriture du travail impossible · vérifier le disque'

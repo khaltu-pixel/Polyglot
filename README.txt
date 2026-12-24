@@ -1,4 +1,4 @@
-PolyGLT 1.7.0 — Traduction automatique de livres et de documents
+PolyGLT 1.8.0 — Traduction automatique de livres et de documents
 
 Prise en main
 1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
@@ -24,6 +24,32 @@ résultats, le cache et les rapports peuvent contenir du texte privé.
 Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
 NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
 
+Historique et confidentialité
+• Dans Atelier → Historique, consultez les performances et les incidents.
+  Chaque tentative produit un rapport technique local, même en cas de pause,
+  d’annulation ou d’échec. Après une fermeture brutale, relancez PolyGLT pour
+  enregistrer l’interruption avec les dernières mesures disponibles.
+  Le dossier rapports/année/mois/version contient ces fichiers JSON.
+• Ces rapports excluent le texte, les noms de fichiers, les chemins et les clés.
+  Ils incluent dates UTC, langues, volumes, réglages et mesures techniques.
+  Les rapports de contrôle des livres restent distincts et ne sont jamais
+  synchronisés par cette fonction. Une validation automatique ne prouve pas
+  qu’une traduction est fidèle.
+• Sous Confidentialité et synchronisation privée, désactivez la collecte si
+  nécessaire. Les envois sont désactivés à l’installation. Une fois activés,
+  ils incluent aussi l’historique technique local et les travaux hors ligne.
+  Les envois reprennent en arrière-plan quand PolyGLT est ouvert et connecté.
+• Avec GitHub CLI déjà connecté, utilisez le bouton pour créer ou relier le
+  dépôt personnel privé PolyGLT-Telemetry. Sinon, sur Mac et Windows, suivez
+  les deux liens pour créer ce dépôt privé avec un README et un jeton limité
+  à ce seul dépôt avec Contents en lecture et écriture. Collez le jeton
+  uniquement dans le champ dédié de PolyGLT. Le coffre système le protège.
+  Autorisez l’accès au dépôt privé dans la connexion GitHub de ChatGPT si
+  vous souhaitez lui demander d’analyser les rapports lors d’une autre session.
+• L’option Supprimer ce rapport permet aussi de retirer sa copie de la branche
+  courante si elle a été synchronisée et si le dépôt est connecté. Les commits
+  GitHub restent dans son historique. Les envois engagés peuvent se terminer.
+
 Connexion facultative à Groq et Microsoft
 1. Ouvrez la barre latérale puis « Connexions · Groq et Microsoft ».
 2. Dans Groq, collez la clé dans « Clé Groq ». Utilisez « Tester et activer
@@ -43,10 +69,19 @@ Comment le mode automatique travaille
   chacun de 2 300 caractères au maximum. Le découpage se fait aux frontières
   des phrases quand c’est possible. Sur un livre plus long, le moteur local
   traduit d’abord, puis Groq relit en priorité les passages signalés et incertains.
-  La relecture couvre au plus trois lots de 16 passages et 4 700 caractères
-  cumulés par lot, original et proposition compris. La couverture réelle varie.
-• Microsoft reçoit le texte admissible par lots de 13 000 caractères maximum.
-  Une régulation espace les envois. Groq, si activé, relit des extraits.
+  Le budget de relecture varie de 3 à 18 appels selon le volume. Un lot
+  contient au plus 16 passages et 4 650 caractères, versions source et cible
+  comprises. Une validation sans changement est distinguée d’une correction.
+• Microsoft reçoit jusqu’à 1 000 textes par lot, avec un maximum de 16 650
+  caractères en F0 et 40 000 en S1 à S4. Le profil gratuit est présélectionné.
+  Conservez la région de la ressource et choisissez un profil payant uniquement
+  si votre abonnement a changé. Aucun changement de contrat dans PolyGLT.
+  En F0, les envois s’adaptent aux caractères déjà soumis sur 60 secondes
+  et une heure. Deux lots rapprochés peuvent être suivis d’une attente.
+  PolyGLT peut avancer le travail local indépendant pendant cette période.
+  Les profils payants autorisent deux requêtes simultanées dans le budget.
+  Si l’alignement Microsoft est exploitable, PolyGLT l’utilise pour replacer
+  les styles. Un repérage ambigu reste signalé. Vérifiez le rapport du livre.
   Les passages contenant des éléments protégés ou des termes de glossaire
   reconnus restent traités en local. Les formats sont reconstruits sur l’ordinateur.
 • Une réponse vide, mal alignée ou présentant des écarts de chiffres ou de
@@ -54,9 +89,13 @@ Comment le mode automatique travaille
   moteur ou lance la traduction locale pour les seuls passages manquants.
   Les résultats valides sont mémorisés séparément pour chaque service.
   Le rapport précise le parcours, les alertes et le nombre de passages retenus.
-• Si le service indique un bref délai après saturation, PolyGLT réessaie une fois.
-  En cas d’indisponibilité prolongée, le travail continue avec les ressources
-  restantes. Pendant une pause, la requête engagée peut se terminer. Après un
+• Le suivi indique les débits, les estimations de délai et le motif des pauses.
+  Un HTTP 429 signale une limitation temporaire. PolyGLT respecte Retry-After,
+  conserve le délai après redémarrage et prévoit jusqu’à cinq tentatives
+  par lot, sous réserve des budgets disponibles. En cas d’attente prolongée,
+  le moteur local peut prendre le relais sur certains lots. Les lots suivants
+  peuvent revenir à Microsoft. Le code 403001 signale un quota gratuit épuisé.
+  Un problème de clé, de région ou de réseau a son propre diagnostic. Pendant une pause, la requête engagée peut se terminer. Après un
   redémarrage, la reprise utilise uniquement les services du travail initial
   qui sont encore autorisés et connectés. Les autres passages sont traités localement.
 
@@ -69,7 +108,7 @@ Données et coût
 • Gardez vos clés privées. Sur Mac et Windows, « Mémoriser sur cet ordinateur »
   utilise le coffre du système. Si le stockage échoue, la clé reste en mémoire
   pour la session. « Déconnecter » demande sa suppression du coffre.
-  Le cache local et les rapports contiennent du texte. Protégez ces fichiers.
+  Le cache et les rapports de contrôle du livre peuvent contenir du texte.
 • Dans Options avancées, choisissez Traitement puis Hors ligne pour les futurs
   travaux. L’application mémorise ce choix. Une modification ne rappelle pas
   une requête déjà envoyée. L’option de relecture OpenAI est distincte et payante.
@@ -77,9 +116,12 @@ Données et coût
   remplace le parcours Groq et Microsoft pour le travail concerné.
 • Utilisez un compte Groq gratuit et une ressource Microsoft Translator F0 pour
   éviter un forfait payant. PolyGLT limite les tentatives de traduction à 90
-  requêtes Groq par jour et 1 950 000 caractères Microsoft par mois, par
+  requêtes Groq par jour et 2 000 000 caractères Microsoft F0 par mois, par
   installation et en temps UTC. Le compteur local exclut les tests de connexion.
-  Il ne connaît ni le forfait ni la consommation d’autres applications. Les
+  PolyGLT utilise le décompte fourni par Microsoft quand il est disponible.
+  Une opération sans réponse peut rester comptée par prudence. Les anciennes
+  réservations locales sont conservées. Seul Azure connaît le solde de votre
+  compte, notamment si plusieurs installations utilisent la même clé. Les
   limites et les tarifs des fournisseurs priment. Vérifiez vos comptes.
   https://console.groq.com/keys
   https://console.groq.com/docs/rate-limits

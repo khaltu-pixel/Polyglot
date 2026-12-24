@@ -11,3 +11,5 @@ glossaires/
 .polyGLT-route*
 .env
 .streamlit/secrets.toml
+
+rapports/

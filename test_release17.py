@@ -142,7 +142,8 @@ class Routing(unittest.TestCase):
   self.assertEqual(self.post.call_count,2);self.assertEqual(self.report['stats']['cache Groq'],16)
  def test_local_limit(self):
   c=w.Online({'azure':M},self.e,DE,FR,core.new_report(),None,None)
-  c.reserve('azure',1950000)
+  c.reserve('azure',1)
+  with sqlite3.connect(c.cache) as db:db.execute('update assisted_meter set n=2000000')
   self.assertEqual(self.translate(b'Das Brot.',{'azure':M}),b'DAS BROT.')
   self.assertIn('plafond',str(self.report['en_ligne']));self.post.assert_not_called()
  def test_all_formats(self):

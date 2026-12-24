@@ -1221,6 +1221,54 @@ def _find(hay,needle,cursor):
   return search(r'(?<!\w)'+r'\w*\W+'.join(re.escape(x) for x in stems)+r'\w*')
  return None
 
+from contextvars import ContextVar
+ALIGNMENTS=ContextVar('style_alignment',default=None)
+
+def _project_style(src,start,fragment,total):
+ """Azure offsets are inclusive. Ignore ambiguous, stale or partial mappings."""
+ mappings=ALIGNMENTS.get()
+ if not mappings:return
+ whole=_norm(src);saved=mappings.get(whole)
+ if not saved or saved[0]!=total:return
+ fragment=_norm(fragment)
+ left=len(_norm(src[:start]))
+ if whole[left:left+1]==' ':left+=1
+ right=left+len(fragment)
+ if not fragment or whole[left:right]!=fragment:return
+ if any(ord(c)>65535 for c in whole+total):return
+ if not isinstance(saved[1],str) or len(saved[1])>100000:return
+ links=[];other=[]
+ for token in saved[1].split():
+  m=re.fullmatch(r'(\d{1,6}):(\d{1,6})[-–](\d{1,6}):(\d{1,6})',token)
+  if not m:return
+  a,b,x,y=map(int,m.groups())
+  if not (a<=b<len(whole) and x<=y<len(total)):return
+  if left<=a and b<right:links.append((a,b+1,x,y+1))
+  elif a<right and b>=left:return
+  else:other.append((x,y+1))
+ if not links:return
+ lo=min(v[2] for v in links);hi=max(v[3] for v in links)
+ if any(a<hi and b>lo for a,b in other):return
+ if not _has_letters(total[lo:hi]) or hi-lo>max(32,len(fragment)*3):return
+ for text,i,j,index in ((whole,left,right,0),(total,lo,hi,2)):
+  if (i and text[i-1].isalnum() and text[i].isalnum()) or (j<len(text) and text[j].isalnum() and text[j-1].isalnum()):return
+  # Gaps may contain punctuation/spaces only. Never absorb neighbouring prose.
+  for row in sorted(links,key=lambda x:x[index]):
+   if _has_letters(text[i:row[index]]):return
+   i=max(i,row[index+1])
+  if _has_letters(text[i:j]):return
+ return lo,hi
+
+def _typographic_match(total,needle):
+ # A standalone phrase can differ from its inline occurrence by apostrophes,
+ # hyphenation, punctuation and nonbreaking spaces. Require a unique word sequence.
+ words=re.findall(r'\w+',_fold(needle))
+ if not words or len(words)>28:return
+ if len(words)==1 and len(words[0])<3:return
+ pattern=r'(?<!\w)'+r"[\s’'‐‑–—«»“”.,:;!?()-]+".join(map(re.escape,words))+r'(?!\w)'
+ found=list(re.finditer(pattern,_fold(total)))
+ if len(found)==1:return found[0].span()
+
 def place(pieces,translate,stats=None,anchor=None):
  """Inline-formatting placement for one line of a paragraph.
  pieces: [('t', None|style, text) | ('a', obj)]  ->  same shape, translated as one unit.
@@ -1234,13 +1282,25 @@ def place(pieces,translate,stats=None,anchor=None):
   if p[0]=='a':atoms.append((pos,p[1]));continue
   _,style,text=p
   if style is not None and text.strip():
-   t=translate(_norm(text)) if _has_letters(text) else _norm(text)
-   found=_find(total,t,cursor) or _find(total,_norm(text),cursor)
-   if found and not any(found[0]<e and s<found[1] for s,e,_ in spans):
+   fragment=getattr(translate,'style_fragment',None)
+   if not callable(fragment):fragment=translate
+   t=fragment(_norm(text)) if _has_letters(text) else _norm(text)
+   found=None;method='';collision=False
+   for mode,match in [('alignement',lambda:_project_style(src,pos,text,total)),
+                      ('texte',lambda:_find(total,t,cursor)),('original',lambda:_find(total,_norm(text),cursor)),
+                      ('typographie',lambda:_typographic_match(total,t))]:
+    hit=match()
+    if not hit:continue
+    if any(hit[0]<e and s<hit[1] for s,e,_ in spans):collision=True;continue
+    found,method=hit,mode;break
+   if found:
+    if stats is not None:stats['style '+method]+=1
     spans.append((found[0],found[1],style));cursor=found[1]
     if stats is not None:stats['mises en forme replacées']+=1
    else:
-    if stats is not None:stats['mises en forme non replacées']+=1
+    if stats is not None:
+     stats['mises en forme non replacées']+=1
+     stats['style chevauchement' if collision else 'style sans correspondance']+=1
     keep=anchor(style) if anchor else None          # e.g. an element carrying an id (link target)
     if keep is not None:atoms.append((pos,keep))
   pos+=len(text)

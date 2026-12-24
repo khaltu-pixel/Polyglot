@@ -8,7 +8,7 @@ from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='PolyGLT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text(encoding='utf-8').replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>PolyGLT</span><small>1.7  ·  LIVRES</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>PolyGLT</span><small>1.8  ·  LIVRES</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -116,7 +116,7 @@ def configure(tag):
  name=PROVIDERS[tag]
  if tag in connections:
   st.success(name+' activé')
-  if tag=='azure':st.caption('Région · '+(connections[tag].get('region') or 'globale'))
+  if tag=='azure':st.caption('Région · '+(connections[tag].get('region') or 'globale')+' · '+connections[tag].get('tier','F0'))
   if st.button('Déconnecter '+name,key='forget_'+tag):
    st.session_state.pop('session_only_'+tag,None)
    if secure:
@@ -133,15 +133,17 @@ def configure(tag):
   st.link_button('Portail Microsoft Azure','https://portal.azure.com/')
  with st.form('setup_'+tag,clear_on_submit=True):
   token=st.text_input('Clé '+name,type='password',max_chars=512,key='secret_'+tag)
-  region=''
+  region='';tier='F0'
   if tag=='azure':
    region=st.text_input('Région de la ressource',placeholder='global, westeurope…',max_chars=48,help='Laissez vide pour une ressource globale.').strip().lower()
+   tier=st.selectbox('Abonnement Microsoft',['F0','S1','S2','S3','S4'],help='Conservez F0 pour le niveau gratuit. Ce choix règle uniquement la cadence de PolyGLT et ne modifie pas votre abonnement.')
+   if tier!='F0':st.warning('Forfait payant · la limite mensuelle gratuite locale sera désactivée. Le compte Microsoft peut être facturé.')
   remember=secure and st.checkbox('Mémoriser sur cet ordinateur',value=True,key='save_'+tag,help='La clé sera confiée au Trousseau macOS ou au Gestionnaire d’identifiants Windows.')
   st.caption('Le test envoie une phrase fictive. Activer autorise le service pour les prochaines traductions en mode automatique. Les tarifs de votre compte s’appliquent.')
   submit=st.form_submit_button('Tester et activer '+name)
  if submit:
   config={'key':token.strip()}
-  if tag=='azure':config['region']=region
+  if tag=='azure':config.update(region=region,tier=tier)
   with st.spinner('Test de traduction…'):error=check_service(tag,config)
   if error:
    st.error('Connexion impossible · '+error+'. Le mode local reste disponible.')
@@ -225,8 +227,79 @@ with st.sidebar:
 
 @st.cache_data
 def codes():return languages(ROOT/'model')
-mode=st.sidebar.radio('Atelier',['Traduction','Glossaires','Conversion'])
-if mode=='Conversion':
+def dashboard():
+ from updater import history,analyse,SyncError,_rel
+ t=queue().telemetry
+ st.header('Historique technique')
+ st.caption('Chaque tentative produit un rapport local, même en cas d’échec ou de pause. Les textes, noms de fichiers, clés et chemins sont exclus de ces rapports. Le rapport de contrôle du livre reste distinct et peut contenir du texte.')
+ if t.message:st.info(t.message)
+ with st.expander('Confidentialité et synchronisation privée'):
+  on=st.checkbox('Enregistrer les rapports techniques sur cet ordinateur',value=t.enabled)
+  if on!=t.enabled:
+   try:t.disable(local=on);st.rerun()
+   except Exception:st.warning('Vérifiez les droits du dossier et du coffre système.')
+  if t.enabled:
+   st.caption('La synchronisation est indépendante des moteurs de traduction. Elle transmet aussi les rapports existants, y compris les statistiques des travaux hors ligne. GitHub associe les commits à votre compte et conserve leur historique.')
+   if t.mode:
+    st.success('Dépôt privé lié · '+str(sum(1 for _ in t.pending()))+' rapport(s) en attente')
+    if st.button('Réessayer la synchronisation'):t.signal.set();st.rerun()
+    if st.button('Désactiver les envois et oublier le jeton enregistré'):
+     try:t.disable();st.rerun()
+     except Exception:st.warning('Vérifiez le coffre système et révoquez au besoin le jeton sur GitHub.')
+   else:
+    st.write('Dépôt personnel requis · PolyGLT-Telemetry · privé')
+    if shutil.which('gh'):
+     st.caption('Avec GitHub CLI déjà connecté, PolyGLT utilisera le compte actif et créera le dépôt privé si nécessaire.')
+     if st.button('Créer ou relier le dépôt privé et synchroniser via GitHub CLI'):
+      try:t.connect();st.rerun()
+      except SyncError as ex:st.warning(str(ex))
+      except Exception:st.warning('Impossible d’activer la synchronisation.')
+    if secure:
+     st.markdown('1. [Créer PolyGLT-Telemetry](https://github.com/new?name=PolyGLT-Telemetry&visibility=private) en choisissant **Private** avec un README.\n2. [Créer un jeton finement limité](https://github.com/settings/personal-access-tokens/new) à ce seul dépôt. Choisir **Contents → Read and write**. Conserver les autres permissions par défaut.')
+     with st.form('link_telemetry',clear_on_submit=True):
+      token=st.text_input('Jeton GitHub limité au dépôt privé',type='password',max_chars=512)
+      st.caption('Le jeton est conservé dans le coffre système. Autorisez ce dépôt dans le connecteur GitHub de ChatGPT pour les analyses futures.')
+      if st.form_submit_button('Vérifier et synchroniser les rapports'):
+       try:t.connect(token.strip());st.rerun()
+       except SyncError as ex:st.warning(str(ex))
+       except Exception:st.warning('Vérifiez l’accès au coffre système et les droits locaux.')
+  st.caption('Désactiver la collecte arrête aussi les futurs envois. Un envoi en cours peut se terminer.')
+ rows=sorted(history(t.path),key=lambda d:d['date'],reverse=True)
+ if not rows:
+  st.info('Les statistiques apparaîtront après une première traduction avec la collecte activée.')
+  return
+ st.caption('Les indicateurs mesurent l’activité des moteurs et des contrôles automatiques. Une proposition acceptée ne prouve pas sa fidélité linguistique.')
+ summary=analyse(rows)
+ st.dataframe(summary['versions'],hide_index=True,use_container_width=True)
+ if summary['moteurs']:st.dataframe(summary['moteurs'],hide_index=True,use_container_width=True)
+ for idea in summary['recommandations']:st.write('• '+idea)
+ with st.expander('Évolution à froid, incidents et contrôles'):
+  st.caption('Médianes par format, langue, ordre de grandeur du volume et réglages. Les évolutions nécessitent au moins trois essais sans cache dans chacune des versions comparées.')
+  for key in ('profils','incidents','rejets'):
+   if summary[key]:
+    st.write(key.capitalize());st.dataframe(summary[key],hide_index=True,use_container_width=True)
+  st.download_button('Exporter la synthèse',json.dumps(summary,ensure_ascii=False,indent=2).encode(),'statistiques.json',mime='application/json')
+ st.subheader('Consulter un rapport')
+ data={d['id']:d for d in rows}
+ def title(i):
+  d=data.get(i,{})
+  return ' · '.join(str(d.get(x,'')) for x in ('date','version','format','src','dst','status'))+' · '+i[:6]
+ uid=st.selectbox('Tentative (UTC)',list(data),format_func=title)
+ d=data[uid]
+ st.json(d,expanded=False)
+ st.download_button('Télécharger le rapport technique',json.dumps(d,ensure_ascii=False,indent=1).encode(),uid+'.json',mime='application/json')
+ with st.expander('Supprimer ce rapport'):
+  remote=bool(t.mode and (t.path/_rel(d)).with_suffix('.sent').exists())
+  also=remote and st.checkbox('Retirer aussi le fichier de la branche GitHub actuelle',key='remote'+uid)
+  st.caption('Le fichier local sera retiré de la file. Les anciens commits GitHub restent dans l’historique. Le livre et sa traduction sont conservés.')
+  if st.button('Confirmer la suppression',key='delete'+uid):
+   try:t.remove(d,also);st.rerun()
+   except SyncError as ex:st.warning(str(ex))
+   except Exception:st.warning('Suppression impossible. Vérifiez la connexion et les droits.')
+
+mode=st.sidebar.radio('Atelier',['Traduction','Glossaires','Conversion','Historique'])
+if mode=='Historique':dashboard()
+elif mode=='Conversion':
  f=st.file_uploader('Document source',type=CONVERT_INPUT)
  target=st.selectbox('Format de sortie',CONVERT_OUTPUT)
  st.caption('Conversion locale via Calibre. La pagination peut changer. '+('Calibre détecté.' if calibre() else 'Calibre à installer séparément.'))
@@ -364,7 +437,21 @@ else:
      st.progress(min(1.,(page-1)/count),text=f"{j['phase']} · {page}/{count} · {int(el//60)} min {int(el%60):02d} s")
     elif j['status']=='en cours' and (not total or j.get('phase')):
      st.caption(j.get('phase') or 'Préparation du livre…')
-    if total and not phase_active:
+    live=j.get('online_live') or {}
+    if j['status']=='en cours' and live.get('total'):
+     engine_live='Microsoft' if live.get('service')=='azure' else 'Groq'
+     amount=live.get('accepted',0)
+     measured=time.time()-live.get('start',time.time())
+     details=f"{engine_live} · {amount:,} caractères source validés".replace(',',' ')
+     if amount and measured>=3:details+=f" · {round(amount*60/measured):,} car/min".replace(',',' ')
+     if live.get('eta_s') and 'reprise dans' not in j.get('phase',''):
+      details+=f" · étape estimée à {max(1,round(live['eta_s']-(time.time()-live.get('at',time.time()))))} s restantes"
+     st.caption(details)
+     if live.get('month') is not None:
+      txt=f"Microsoft {live.get('tier')} · {live['used']:,} car. ce travail · {live['month']:,} ce mois (estimation locale UTC)"
+      if live.get('remaining') is not None:txt+=f" · solde estimé {live['remaining']:,}"
+      st.caption(txt.replace(',',' '))
+    if total and not phase_active and not live:
      fraction=min(1.,j.get('fraction',done/total))
      st.progress(fraction,text=f'{100*fraction:.1f} % · {done}/{total} passages')
      if j['status']=='en cours' and j.get('eta') and fraction<1:
@@ -380,6 +467,8 @@ else:
      c[3].download_button('Enregistrer',Path(j['result']).read_bytes(),file_name=Path(j['result']).name,key='d'+jid)
     rep=j.get('report') or {}
     network=rep.get('en_ligne') or {}
+    if j['status']=='terminé' and rep.get('document',{}).get('characters') and el>0 and not rep.get('performance',{}).get('document_reused'):
+     st.caption(f"Débit global, lecture et mise en page comprises · {round(rep['document']['characters']*60/el):,} car/min".replace(',',' '))
     if network and j['status']=='terminé':
      counts=rep.get('stats',{})
      summary=[]
@@ -396,6 +485,17 @@ else:
       s=rep['stats'];perf=rep.get('performance',{})
       if network:
        st.write(' → '.join(network.get('parcours',[])))
+       if network.get('journal'):
+        from collections import Counter
+        reasons=Counter(e['service']+' · '+e['reason'] for e in network['journal'] if e['event']=='reject')
+        if reasons:st.caption('Rejets · '+' / '.join(k+' × '+str(v) for k,v in reasons.items()))
+        if s.get('Relecture Groq') or s.get('hors budget Groq'):
+         st.caption(f"Groq · {s.get('inchangés Groq',0)} validés sans modification · {s.get('corrections Groq',0)} corrections retenues · {s.get('hors budget Groq',0)} hors sélection")
+        for service in ('Microsoft','Groq'):
+         if s.get('attente ms '+service):st.caption(f"{service} · {s['attente ms '+service]/1000:.1f} s d’attente cumulée")
+        met=network.get('mesures',{})
+        if met.get('remaining') is not None:st.caption(f"F0 · solde mensuel local estimé après ce travail · {met['remaining']:,} car. Autres applications et tests de connexion exclus.".replace(',',' '))
+        if st.toggle('Journal des lots et contrôles',key='journal'+jid):st.dataframe(network['journal'],use_container_width=True,hide_index=True)
        if s.get('requêtes Groq') or s.get('cache Groq'):
         st.caption(f"Groq · {s.get('requêtes Groq',0)} requête(s) · {s.get('jetons Groq',0)} jetons indiqués · {s.get('cache Groq',0)} en cache · {s.get('passages écartés Groq',0)} écartés")
        if s.get('requêtes Microsoft') or s.get('cache Microsoft'):

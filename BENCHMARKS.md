@@ -1,3 +1,43 @@
+# PolyGLT 1.8.0 — moteur en ligne et suivi
+
+## Débit sur des textes synthétiques
+
+Ce test compare le planificateur Microsoft sur une horloge virtuelle. Il ne mesure ni Azure en production, ni le temps total de traduction d’un livre. Chaque passage artificiel fait 138 caractères. Le faux serveur répond en 350 ms. Le cache est vide au départ. Le contrôle final répète les passages acceptés pour détecter les requêtes en double.
+
+| Passages | Caractères | Requêtes 1.7 → 1.8 | Secondes simulées 1.7 → 1.8 |
+|---:|---:|---:|---:|
+| 548 | 75 624 | 6 → 5 | 122,73 → 120,38 |
+| 2 483 | 342 654 | 27 → 21 | 636,71 → 600,50 |
+| 10 000 | 1 380 000 | 107 → 84 | 2 594,75 → 2 461,32 |
+
+Sur le deuxième scénario, la durée simulée baisse de 5,7 % et le nombre d’appels de 22,2 %. Le pic des envois acceptés sur 60 secondes passe de 38 916 à 33 120 caractères. Le simulateur n’impose aucune sanction pour les pics de l’ancienne version. Ces résultats dépendent de la longueur des passages et des fenêtres disponibles au départ.
+
+En injectant une seule réponse HTTP 429 au septième appel avec un délai de 24 s, la version 1.7 s’arrête à 564 passages côté Microsoft. La 1.8 reprend et termine les 2 483 passages en 22 appels et 685,22 s simulées. Sur 10 000 passages, elle termine en 85 appels. Le temps local de secours de la 1.7 est inconnu, ce scénario mesure donc la couverture et la reprise.
+
+Pour reproduire le test, exécuter `python bench_services.py` dans les sources 1.8. Pour comparer une autre version, copier ce script hors des deux répertoires et définir PYTHONPATH vers les sources et l’environnement de la version cible. Le test ne demande aucune clé.
+
+## Origine des attentes et des rejets
+
+Dans le code 1.7 de `Online.request`, chaque envoi programmait le suivant à la taille du lot divisée par 530. Un lot de 13 000 caractères donnait 24,53 s, dont il fallait déduire le temps de requête. Le message « quota atteint » était attribué à toutes les réponses HTTP 429. Une seule nouvelle tentative était permise si le serveur demandait au maximum quatre secondes. Le compteur du livre additionnait les réponses réussies. Le plafond de l’installation additionnait les réservations du mois, y compris les refus. Ces deux chiffres ne mesuraient pas le même usage.
+
+La version 1.8 sépare le plafond du forfait gratuit, les fenêtres locales de débit, les refus d’accès, le code 403001 et les autres erreurs. Le F0 vise 2 millions de caractères par heure répartis sur des fenêtres glissantes de 60 s et un maximum local de 2 millions par mois UTC. Un délai après saturation est partagé entre travaux et conservé après redémarrage. Le débit baisse après un refus temporaire. Une attente plus longue peut encore apparaître après deux envois rapprochés. Le compteur utilise X-metered-usage quand il est présent. Les essais sans réponse restent estimés par prudence. Les tests de connexion, autres machines et autres applications ne sont pas inclus dans le solde local.
+
+L’ancienne relecture Groq s’arrêtait à trois lots. Les lots sont désormais attribués selon le volume et les alertes, avec un plafond de 18 appels. Le nombre de corrections ne mesure ni le nombre de passages contrôlés ni leur qualité. Le journal distingue notamment chiffres, balisage, répétition, omission probable et longueur. La restauration des styles exploite les correspondances non ambiguës et l’alignement Microsoft lorsqu’il est disponible. Les cas sans correspondance et les chevauchements restent signalés. Aucun gain linguistique ou typographique sur des livres réels ne peut être déduit de ces simulations.
+
+## Vérification et limites
+
+- `python -m unittest discover -v` couvre les services simulés, le cache, les interruptions, la confidentialité, l’intégrité des mises à jour et les formats. Les essais des moteurs réels nécessitent les modèles installés. Les tests des anciens installateurs requièrent un historique Git complet.
+- Les contrôles effectués sous Linux incluent OPUS-MT et NLLB réels, la restitution d’un PDF synthétique de 45 pages avec NLLB et Groq simulé, l’interface et huit versions du programme de mise à jour. Les accès GitHub privés et les coffres macOS et Windows sont simulés. Les performances réelles des fournisseurs, le rendu des ouvrages complexes et les coffres natifs restent à contrôler sur les appareils concernés.
+- Les rapports techniques sont filtrés à l’écriture et relus avant transfert. Un rapport modifié ou hors schéma est ignoré. La relecture automatique des fichiers est limitée à 8 Mo par rapport. La détection des régressions de vitesse compare les médianes de profils similaires avec au moins trois essais à froid par version. Les résultats restent sensibles au matériel, au document et au réseau. Une régression signalée appelle une vérification sur un échantillon de référence.
+
+## Références techniques
+
+[Débit et tailles des requêtes Microsoft](https://learn.microsoft.com/en-us/azure/ai-services/translator/service-limits) · [Forfait F0](https://azure.microsoft.com/en-us/pricing/details/translator/) · [Codes d’erreur](https://learn.microsoft.com/en-us/azure/ai-services/translator/text-translation/reference/status-response-codes) · [Mesure et alignement](https://learn.microsoft.com/en-us/azure/ai-services/translator/text-translation/reference/v3/translate) · [Limites Groq](https://console.groq.com/docs/rate-limits) · [API GitHub Contents](https://docs.github.com/en/rest/repos/contents)
+
+Les projets [Azure SDK](https://github.com/Azure/azure-sdk-for-python), [Groq Python](https://github.com/groq/groq-python), [PyrateLimiter](https://github.com/vutran1710/PyrateLimiter), [backoff](https://github.com/litl/backoff) et [PyGithub](https://github.com/PyGithub/PyGithub) ont servi de références. L’implémentation utilise SQLite et la bibliothèque standard pour éviter une nouvelle installation de dépendances.
+
+---
+
 # PolyGLT 1.7.0 — traitement automatique
 
 ## Vérifications hors ligne
