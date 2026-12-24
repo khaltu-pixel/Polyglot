@@ -1,3 +1,19 @@
+# POLYGLOT 1.6.0 — vérifications
+
+## PDF
+
+Un essai local de composition a repris un PDF de 202 pages comprenant 188 pages scannées, 12 pages de texte et deux pages blanches. L’ancien résultat occupait 394 pages avec les annexes. Avec le texte français préexistant réparti sur les paragraphes des scans et des textes de substitution sur les autres pages, le nouveau rendu a conservé 202 pages, les 14 destinations de signets et les deux pages blanches. Les 188 scans de prose ont été recomposés à leur emplacement. Une note a préservé la couverture illustrée. Le moteur a identifié 162 raccords possibles entre pages.
+
+Cet essai mesure la capacité de mise en page. Il ne valide ni une nouvelle traduction intégrale ni le sens des raccords. La longueur de la traduction finale, les images et les coordonnées fournies par le moteur OCR peuvent modifier le résultat.
+
+Une mesure préliminaire de lecture du même PDF sous Linux avec Tesseract sur un fil a donné 391,53 secondes au premier passage et 8,19 secondes à la relecture, avec 188 pages reconnues en cache. Ces temps excluent traduction et rendu. La détection des deux pages blanches a ensuite été améliorée. Les performances d’Apple Vision et de Windows restent à mesurer sur les appareils concernés.
+
+## Contrôles reproductibles
+
+Dans une copie Git complète, lancez `python -m unittest test_release16` après installation des dépendances du projet. Les documents et les réponses des services de ce module sont synthétiques. Le test de réimportation applique une correction aux onze formats d’entrée. Les vérifications PDF incluent une couverture, une couche OCR invisible, deux colonnes, des pages blanches, une illustration, des signets et des libellés étroits. Les tests de relecture couvrent le consentement, le refus des identifiants invalides, une erreur HTTP, le calcul du prix et la reprise sans double envoi.
+
+Deux essais complémentaires limités à deux processeurs logiques sous Linux ont utilisé NLLB anglais vers français et OPUS-MT allemand vers français sur des documents synthétiques. Le même travail relancé a retrouvé ses phrases en cache. Le protocole local a été vérifié avec un serveur de test. Aucune requête OpenAI payante n’a été effectuée.
+
 # POLYGLOT 1.5.0 — mesures de performance
 
 ## Livre complet

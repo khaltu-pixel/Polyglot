@@ -665,6 +665,7 @@ def _word_vote(candidates,source):
 def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  report=report if report is not None else new_report()
  stats=report['stats'];first_issue=len(report['issues'])
+ headings=set(report.pop('_headings',())) if beam<3 else set()
  self.untranslated=[];self.recovered=[];self.quality_warnings=[]
  self.stats=perf={'inference_calls':0,'model_segments':0,'cache_hits':0,'inference_seconds':0.0,'retries':0}
  if src==dst:
@@ -848,9 +849,13 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   sig=[(r['term'],r['target'],r['keep']) for r in hits]
   meta[u]=(''.join(parts),table,[r for r in hits if not r['keep']],sig)
   return meta[u]
+ def short_phrase(u):
+  return beam==1 and len(u)<=90 and 2<=len(u.split())<=6
  def key(u):
   sig=meta[u][3] if u in meta else []
   cache_id=engine_id+'-isolated1' if opus_map and re.fullmatch(r'[A-Za-zÄÖÜäöüß][a-zäöüß]{4,29}',u) else engine_id
+  if u in headings:cache_id+='-title3'
+  elif short_phrase(u):cache_id+='-short3'
   return hashlib.sha256(json.dumps([CACHE_VERSION,cache_id,src,dst,beam,u]+([sig] if sig else []),ensure_ascii=False).encode()).hexdigest()
  def fragments(u,table):
   """Fallback when the engine lost a code: translate the text around each literal separately."""
@@ -899,6 +904,25 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    report['issues'].append({'type':'glossaire','source':u,'sortie':out,'terme':r['term']+' → '+r['target']});stats['termes du glossaire non appliqués']+=1
   stats['termes du glossaire respectés']+=len(trules)-len(missing)
   return out
+ def revisit_short(batch,results,scores):
+  # Focus the extra decoding budget on uncertain short sentences, in any document type.
+  nonlocal review_budget
+  if beam!=1 or not review_budget:return
+  cand=[i for i,(u,sc) in enumerate(zip(batch,scores)) if sc is not None and sc<-.63
+        and u not in headings and short_phrase(u) and not meta[u][1] and not meta[u][3]
+        and quality_problem(u,*results[i]) is None]
+  if not cand:return
+  cand=sorted(cand,key=scores.__getitem__)[:review_budget]
+  if stop and stop():raise Interrupted('Traduction suspendue')
+  review_budget-=len(cand)
+  try:alts=safe_infer([pending[batch[i]] for i in cand],b=3)
+  except (RuntimeError,MemoryError):return
+  if len(alts)!=len(cand) or len(last_scores)!=len(cand):return
+  stats['phrases courtes revérifiées']+=len(cand)
+  for i,alt,sc in zip(cand,alts,last_scores):
+   if sc is None or sc<scores[i]+.09 or alt==results[i]:continue
+   if quality_problem(batch[i],*alt) is not None:continue
+   results[i]=alt;scores[i]=sc;stats['phrases courtes révisées']+=1
  def second_opinion(batch,results,scores):
   if not opus_map:return
   samples=[];indices=[]
@@ -1007,6 +1031,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
       report['issues'].append({'type':'glossaire','source':u,'sortie':v,'terme':r['term']+' → '+r['target']});stats['termes du glossaire non appliqués']+=1
    # Similar lengths reduce padding; the original order is rebuilt from the plans.
    ordered=sorted(pending,key=lambda u:len(pending[u]))
+   review_budget=min(24,max(2,len(pending)//40))
    chunk_chars=sum(map(len,chunk))
    token_count=sum(len(t) for t in pending.values()) or 1
    completed=0
@@ -1033,6 +1058,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
      except OSError:self.auto_device=False;perf['device_fallback']=True
     else:self.auto_device=False
    if isinstance(self.tr,_CudaDecoder):profile_key=None
+   # Spend extra search only on short titles reused in the outline and headers.
+   titles=deque(u for u in ordered if u in headings)
+   if titles:ordered=[u for u in ordered if u not in headings]
    if ordered and profile_key:
     saved=_profiles(profile).get(profile_key)
     if isinstance(saved,bool):
@@ -1042,25 +1070,29 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
      if layouts[0]!=layouts[1] and len(ordered)>=512 and token_count>=10000:
       probes=_probe_batches(ordered,pending,capacity,budget)
    ordered=deque(ordered)
-   while ordered or probes:
+   while ordered or probes or titles:
     if stop and stop():raise Interrupted('Traduction suspendue')
-    testing=bool(probes)
+    params={};testing=bool(probes)
     if testing:
      layout(layouts[2-len(probes)])
      batch=probes.pop(0)
      size=sum(len(pending[u]) for u in batch)
      seconds=perf['inference_seconds'];generated=perf.get('generated_tokens',0)
+    elif titles:
+     batch=[titles.popleft() for _ in range(min(8,len(titles)))]
+     size=sum(len(pending[u]) for u in batch)
+     params={'b':3};stats['titres approfondis']+=len(batch)
     else:
      batch=[];size=0
      while ordered and len(batch)<capacity:
       n=len(pending[ordered[0]])
       if batch and size+n>budget:break
       batch.append(ordered.popleft());size+=n
-    try:results=safe_infer([pending[u] for u in batch])
+    try:results=safe_infer([pending[u] for u in batch],**params)
     except (RuntimeError,MemoryError):
      if workers==1:raise
      layout(1);perf['layout_fallback']=True
-     results=safe_infer([pending[u] for u in batch])
+     results=safe_infer([pending[u] for u in batch],**params)
     if testing:
      # Time just the decoder. Account for different target lengths on the paired lots.
      cost=(perf['inference_seconds']-seconds)/max(1,perf.get('generated_tokens',0)-generated+size*.25)
@@ -1073,6 +1105,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
       perf['calibration_batches']=2;profile_key=None
     if len(results)!=len(batch):raise ValueError('Lot incomplet')
     scores=list(last_scores) if len(last_scores)==len(batch) else [None]*len(batch)
+    revisit_short(batch,results,scores)
     second_opinion(batch,results,scores)
     problems=[quality_problem(meta[u][0],out,ended) for u,(out,ended) in zip(batch,results)]
     retries=grouped_retries(batch,problems)
@@ -1390,7 +1423,14 @@ function run(argv) {
     var lines = [];
     for (var i = 0; i < observations.count; i++) {
         var candidates = observations.objectAtIndex(i).topCandidates(1);
-        if (candidates.count) lines.push(ObjC.unwrap(candidates.objectAtIndex(0).string));
+        if (!candidates.count) continue;
+        var text = ObjC.unwrap(candidates.objectAtIndex(0).string);
+        try {
+            var b = observations.objectAtIndex(i).boundingBox;
+            var x = b.origin.x, y = 1 - b.origin.y - b.size.height;
+            if (!isFinite(x) || !isFinite(y)) throw Error('box');
+            lines.push([text, x, y, x + b.size.width, y + b.size.height]);
+        } catch (e) { lines.push(text); }
     }
     return JSON.stringify(lines);
 }
@@ -1403,6 +1443,57 @@ def vision_available():
 def ocr_backend():
  return 'Apple Vision (macOS, sans installation)' if vision_available() else 'Tesseract' if ocr_executable() else None
 
+class PageText(str):
+ """A string for existing callers, plus line boxes normalized to the visible page."""
+ def __new__(cls,text,boxes=()):
+  obj=super().__new__(cls,text)
+  obj.boxes=list(boxes)
+  return obj
+
+def _ocr_lines(items):
+ import math
+ rows=[];lines=[];complete=True
+ for entry in items:
+  if isinstance(entry,str):text=entry;coords=[]
+  elif isinstance(entry,list) and len(entry)==5:text,*coords=entry
+  else:raise ValueError('Résultat OCR invalide')
+  if not isinstance(text,str):raise ValueError('Ligne OCR invalide')
+  text=text.strip()
+  if not text:continue
+  lines.append(text)
+  if (len(coords)==4 and all(isinstance(v,(float,int)) and math.isfinite(v) and -.01<=v<=1.01 for v in coords)
+      and coords[0]<coords[2] and coords[1]<coords[3]):
+   rows.append([text]+[round(max(0,min(1,v)),6) for v in coords])
+  else:complete=False
+ return PageText('\n'.join(lines),rows if complete else [])
+
+def _tsv_ocr(raw,width,height):
+ """Recover line geometry from the local Tesseract TSV output."""
+ lines={}
+ for row in raw.decode('utf-8',errors='replace').splitlines()[1:]:
+  a=row.split('\t',11)
+  if len(a)!=12 or a[0]!='5' or not a[11].strip():continue
+  x,y,w,h=map(int,a[6:10])
+  words,rect=lines.setdefault(tuple(a[1:5]),([],fitz.Rect()))
+  words.append(a[11].strip());rect.include_rect(fitz.Rect(x,y,x+w,y+h))
+ return _ocr_lines([[' '.join(words),r.x0/width,r.y0/height,r.x1/width,r.y1/height] for words,r in lines.values()])
+
+def _ocr_memo(cache,key,result=None):
+ """Never persist failed reads. One transaction per successful page survives a pause."""
+ if not cache:return
+ try:
+  with sqlite3.connect(cache,timeout=1) as db:
+   db.execute('create table if not exists pdf_ocr(k text primary key, v text)')
+   if result is None:
+    row=db.execute('select v from pdf_ocr where k=?',(key,)).fetchone()
+    if row:
+     items=json.loads(row[0])
+     if isinstance(items,list):return _ocr_lines(items)
+   else:
+    payload=getattr(result,'boxes',None) or result.splitlines()
+    db.execute('insert or replace into pdf_ocr values (?,?)',(key,json.dumps(payload,ensure_ascii=False)))
+ except (OSError,ValueError,TypeError,sqlite3.Error):pass
+
 def vision_ocr(bitmap,src_lang):
  code=src_lang.split('_')[0]
  lang=('zh-Hans' if src_lang.endswith('Hans') else 'zh-Hant') if code=='zho' else VISION_LANGS.get(code)
@@ -1412,10 +1503,10 @@ def vision_ocr(bitmap,src_lang):
   script=Path(d)/'ocr.js';script.write_text(VISION_SCRIPT,encoding='utf-8')
   result=subprocess.run(['/usr/bin/osascript','-l','JavaScript',str(script),str(image),lang],capture_output=True,timeout=120,check=True)
   lines=json.loads(result.stdout.decode('utf-8'))
-  if not isinstance(lines,list) or not all(isinstance(line,str) for line in lines):raise ValueError('Résultat OCR invalide')
-  return '\n'.join(lines).strip()
+  if not isinstance(lines,list):raise ValueError('Résultat OCR invalide')
+  return _ocr_lines(lines)
 
-def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None):
+def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None,stage=None,cache=None,stats=None):
  """Return page text and explicit notices, without discarding scanned pages silently."""
  pages=[]; notices=[]
  native=ocr and vision_available()
@@ -1423,26 +1514,49 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None):
  lang=src_lang.split('_')[0]
  lang={'zho':'chi_sim' if src_lang.endswith('Hans') else 'chi_tra','nld':'nld','ces':'ces','ron':'ron','ell':'ell','heb':'heb','swh':'swa'}.get(lang,lang)
  installed=None
+ stats=stats if stats is not None else Counter()
+ digest=None
+ def notice(label,n):
+  if stage:stage(label,n,len(doc))
+ def accept(n,text,old=False):
+  pages.append((n,text))
+  stats['pages OCR en cache' if old else 'pages OCR']+=1
+  if scans is not None:scans.add(n)
+  if not old:_ocr_memo(cache,key,text)
  with fitz.open(stream=data,filetype='pdf') as doc:
   if doc.needs_pass:raise ValueError('PDF protégé')
   for i,p in enumerate(doc,1):
    if stop and stop():raise Interrupted('Traduction suspendue')
+   notice('Lecture du PDF',i)
    t=p.get_text(sort=True).strip()
    if t:
     pages.append((i,t));continue
    # A truly blank page needs no OCR. Images and vector outlines may contain text.
    pix=p.get_pixmap(matrix=fitz.Matrix(.5,.5),colorspace=fitz.csGRAY,alpha=False)
-   blank=all(v>=250 for v in pix.samples)
+   samples=pix.samples
+   blank=all(v>=250 for v in samples)
+   # Pale printer's hairlines confined to the crop edge of an otherwise empty leaf.
+   if not blank and min(samples)>170 and min(pix.width,pix.height)>20:
+    blank=all(min(samples[y*pix.width+2:(y+1)*pix.width-2])>=250 for y in range(2,pix.height-2))
    if blank:
     notices.append({'page':i,'reason':'Page blanche','status':'blank'});pages.append((i,''));continue
    reason='Page sans texte extractible : OCR nécessaire'
    if ocr:
-    if scans is not None:scans.add(i)
-    bitmap=p.get_pixmap(dpi=200,alpha=False).tobytes('png')
+    if digest is None:digest=hashlib.sha256(data).hexdigest()
+    key=f'ocr3:{digest}:{i}:{src_lang}:{native}:{bool(exe)}'
+    prior=_ocr_memo(cache,key)
+    if prior:accept(i,prior,True);continue
+    notice('Reconnaissance du texte',i)
+    # Bound memory on oversized scans. Coordinates are always relative to the visible page.
+    dpi=min(220,max(1,int(3600*72/max(p.rect.width,p.rect.height))))
+    raster=p.get_pixmap(dpi=dpi,colorspace=fitz.csGRAY,alpha=False)
+    width,height=raster.width,raster.height
+    bitmap=raster.tobytes('png')
+    del raster
     if native:
      try:
       t=vision_ocr(bitmap,src_lang)
-      if t:pages.append((i,t));continue
+      if t:accept(i,t);continue
       reason='Apple Vision : aucun texte détecté'
      except (OSError,ValueError,subprocess.SubprocessError) as ex:
       detail=getattr(ex,'stderr',None)
@@ -1455,11 +1569,11 @@ def pdf_pages(data,ocr=False,src_lang='eng_Latn',scans=None,stop=None):
      except (OSError,subprocess.SubprocessError):exe=None
     if exe and lang in installed:
      try:
-      result=subprocess.run([exe,'stdin','stdout','-l',lang],input=bitmap,capture_output=True,timeout=120,check=True)
-      t=result.stdout.decode('utf-8',errors='replace').strip()
-      if t:pages.append((i,t));continue
+      result=subprocess.run([exe,'stdin','stdout','-l',lang,'tsv'],input=bitmap,capture_output=True,timeout=120,check=True)
+      t=_tsv_ocr(result.stdout,width,height)
+      if t:accept(i,t);continue
       reason='OCR sans texte détecté (image ou scan illisible)'
-     except (OSError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
+     except (OSError,ValueError,subprocess.SubprocessError):reason='Échec OCR sur cette page'
     elif not native:reason=f'Langue OCR manquante : {lang}' if exe else 'Aucun moteur OCR détecté'
    notices.append({'page':i,'reason':reason,'status':'unread'});pages.append((i,''))
  if not any(t for _,t in pages):
@@ -1483,9 +1597,9 @@ def dehyphenate(text):
  (Nord-\nSüd, Goethe-\nHaus) or by "und"/"oder"/"and" (Ein- und Ausgang) is a real hyphen and is kept."""
  return re.sub(r'(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_A-ZÀ-ÖØ-Þ])(?!(?:und|oder|and|or|et|ou|y|e)\b)','',text)
 
-def pdf_document(data,ocr=False,src_lang='eng_Latn'):
+def pdf_document(data,ocr=False,src_lang='eng_Latn',**kwargs):
  """PDF -> plain text, one block per page; pages that could not be read are marked, never dropped."""
- pages,notices=pdf_pages(data,ocr,src_lang)
+ pages,notices=pdf_pages(data,ocr,src_lang,**kwargs)
  unread={n['page'] for n in notices if n['status']=='unread'}
  text='\n\n'.join(dehyphenate(t) if t else f'[PAGE {i} — OCR NON DISPONIBLE / TEXTE NON EXTRAIT]' if i in unread else '' for i,t in pages)
  return text,notices

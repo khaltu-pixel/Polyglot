@@ -1,4 +1,4 @@
-POLYGLOT 1.5.0 — Traduction locale de livres et de documents
+POLYGLOT 1.6.0 — Traduction locale de livres et de documents
 
 Prise en main
 1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
@@ -24,7 +24,54 @@ résultats, le cache et les rapports peuvent contenir du texte privé.
 Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
 NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
 
-Ce qui change en 1.5
+Lecture et qualité en version 1.6
+• La progression distingue lecture, reconnaissance, traduction et mise en page.
+  Chaque page reconnue est mémorisée dans le cache local. Un autre fichier
+  ou une autre langue source entraîne une nouvelle lecture.
+• Les scans clairs de prose sur une colonne sont recomposés si la place suffit.
+  L’outil rapproche les titres des signets, harmonise les en-têtes répétitifs
+  et peut relier deux parties d’une phrase entre deux pages. Un contrôle du
+  texte rendu cherche les caractères manquants. Vérifiez les césures, colonnes,
+  citations, tableaux et pages complexes dans le rapport. Une couverture
+  illustrée peut garder sa composition avec une note de traduction en bas
+  à gauche, à ouvrir dans un lecteur PDF compatible avec les annotations.
+• Le moteur approfondit jusqu’à 64 titres courts de signets PDF. Il réexamine
+  aussi une sélection de phrases courtes incertaines dans tous les formats.
+  Les indices de confiance ne garantissent pas la justesse du sens.
+
+Relecture facultative dans tous les formats de traduction
+La traduction du document reste locale. Par défaut, aucun extrait ne quitte
+l’ordinateur. Une relecture cible jusqu’à 12 passages par livre et 12 500
+caractères de texte source et traduit cumulés. Un passage de plus de 4 200
+caractères cumulés est exclu. Des erreurs peuvent subsister ailleurs.
+
+• Sans clé, ouvrez Rapport de contrôle après une traduction terminée, puis
+  « Relire avec un fichier, sans API ». Exportez les extraits. Vérifiez le
+  fichier avant de le transmettre à un assistant de confiance. Demandez-lui
+  de suivre la consigne et de rendre le JSON de corrections. Importez ce
+  fichier, vérifiez l’aperçu et cliquez sur « Créer une copie corrigée ».
+  Conservez le travail initial et ses fichiers pendant la relecture.
+• Pour automatiser la relecture, ouvrez Options avancées puis Relecture
+  facultative avant de lancer la traduction. Avec IA locale, démarrez Ollama
+  ou LM Studio et indiquez le nom exact du modèle installé sur l’ordinateur.
+  Le serveur doit accepter les requêtes /v1/chat/completions sans authentification
+  sur 127.0.0.1. Vérifiez qu’il utilise un modèle hors ligne et qu’il dispose
+  d’assez de mémoire. POLYGLOT ne bascule jamais automatiquement vers OpenAI.
+• OpenAI par API est un service payant distinct de ChatGPT. Indiquez une clé
+  et autorisez l’envoi des extraits pour les documents sélectionnés. Une seule
+  requête par livre peut contenir du texte privé. POLYGLOT demande store=false
+  et ne conserve la clé ni dans les travaux ni dans le rapport. Les règles du
+  prestataire s’appliquent aux données envoyées. Le rapport affiche les jetons
+  signalés par le service et une estimation en dollars pour GPT-5.4 mini ou
+  GPT-5.4, au tarif standard de décembre 2026 hors taxes et réductions.
+  Vérifiez la facture du fournisseur pour connaître le montant réel.
+• Les corrections passent des contrôles de longueur, de nombres, de liens,
+  de balises et de glossaire. Une réponse invalide ou un service indisponible
+  laisse la traduction habituelle disponible. Interrompre la requête ne garantit
+  pas son annulation chez le fournisseur. Les réglages de relecture du travail
+  sont en mémoire et sont perdus si vous fermez POLYGLOT avant la fin.
+
+Optimisations de la version 1.5
 • POLYGLOT règle le calcul sur le travail restant après lecture du cache.
   Quand le document le permet, il compare deux répartitions du travail CPU
   sur des phrases distinctes de longueur voisine, puis garde leurs traductions.
@@ -64,7 +111,7 @@ Fonctions et limites
 • PDF vers PDF garde les pages et tente de replacer le texte dans ses zones.
   La police peut changer. En cas de manque de place ou de mise en page complexe,
   l’original reste en place et la traduction est ajoutée en annexe. Le rapport
-  donne les numéros de page. Les images scannées restent à leur emplacement.
+  donne les numéros de page. Les scans complexes restent en place.
   L’OCR utilise Apple Vision sur Mac compatible, ou Tesseract s’il est disponible.
   Une page illisible est signalée. Un fichier sans aucun texte lisible nécessite
   un OCR fonctionnel. Choisissez TXT pour une simple extraction traduite.

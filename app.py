@@ -1,13 +1,14 @@
 import os,base64,time,sys,subprocess,platform,threading,gc,json,shutil,csv,io
+os.environ['TOKENIZERS_PARALLELISM']='false'
 os.environ['HF_HUB_OFFLINE']='1';os.environ['TRANSFORMERS_OFFLINE']='1'
 from pathlib import Path
 import streamlit as st
 from core import Engine,label,languages,physical_cores,engine_choice,benchmark,OPUS_PAIR,SPECIALISTS,LEGACY_SPECIALISTS,NLLB13,nllb13_ready,installed_specialists,hardware,ocr_backend,read_glossary,write_glossary,GLOSSARY_FIELDS
-from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,read_local_json
+from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,read_local_json,review_packet,read_edits
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='POLYGLOT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text(encoding='utf-8').replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.5  ·  LOCAL</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>POLYGLOT</span><small>1.6  ·  LIVRES</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -186,6 +187,27 @@ else:
   threads=st.selectbox('CPU — threads',[auto,*sorted(set([1,2,4,8])-{auto})],help='Valeur proposée : cœurs physiques. POLYGLOT mesure la répartition des calculs pendant une traduction assez longue.')
   bilingual=st.checkbox('Version bilingue (EPUB, HTML) : chaque paragraphe original suivi de sa traduction',help='Pour étudier ou relire. L’original est affiché en plus pâle ; la table des matières reste dans la langue cible.')
   ocr=st.checkbox('OCR des pages PDF numérisées',value=bool(ocr_backend()),disabled=not ocr_backend(),help=ocr_backend() or 'Aucun moteur OCR détecté')
+  assistant=None;ready=True
+  aid=st.selectbox('Relecture facultative',['Aucune connexion','IA locale','OpenAI par API'],help='Pour relire sans API, utilisez le fichier de relecture dans le rapport après traduction.')
+  if aid=='IA locale':
+   st.caption('Seul le serveur sur cet ordinateur sera contacté. Choisissez un modèle installé hors ligne. Le serveur gère lui-même ses connexions.')
+   server=st.selectbox('Serveur',['Ollama','LM Studio','Autre serveur compatible OpenAI'])
+   port={'Ollama':11434,'LM Studio':1234}.get(server)
+   if port is None:port=st.number_input('Port local',min_value=1,max_value=65535,value=8080)
+   model=st.text_input('Nom du modèle installé',placeholder='Identifiant exact du modèle')
+   ready=bool(model.strip())
+   assistant=dict(mode='local',port=port,model=model.strip())
+   st.caption('Relecture de 12 extraits au maximum par document. Si le serveur est indisponible, la traduction habituelle reste disponible.')
+  elif aid=='OpenAI par API':
+   import hashlib
+   consent_id=hashlib.sha256(repr([(f.name,f.file_id) for f in files]+[src,dst,st.session_state.get('review_round',0)]).encode()).hexdigest()[:20]
+   st.warning('Service payant distinct de ChatGPT. Au maximum 12 extraits originaux et traduits par fichier, dans la limite de 12 500 caractères. Aucune clé enregistrée dans les travaux.')
+   model=st.text_input('Modèle OpenAI',value='gpt-5.4-mini')
+   if model.strip()=='gpt-5.4-mini':st.caption('Exemple indicatif hors taxes · 4 000 jetons en entrée et 2 000 en sortie coûtent environ 0,012 USD au tarif standard de décembre 2026. Une seule requête par livre.')
+   token=st.text_input('Clé API pour cet envoi',type='password',key='key_'+consent_id)
+   consent=st.checkbox('J’autorise l’envoi de ces extraits à OpenAI pour les documents sélectionnés.',value=False,key='allow_'+consent_id,disabled=not files)
+   ready=bool(token.strip() and model.strip() and consent)
+   assistant=dict(mode='openai',model=model.strip(),key=token.strip(),consent=consent)
   if has_specialist and src=='deu_Latn' and st.button('Comparer les moteurs (sans cache)',disabled=busy()):
    samples=['Die Energiearbeit erfordert eine sorgfältige Vorbereitung.','Die Bedeutung der Formel hängt vom Zusammenhang ab.','Der Schüler liest das Buch und schreibt seine Beobachtungen auf.','Es ist wichtig, die einzelnen Schritte zu unterscheiden.','Die Übung wird am nächsten Morgen wiederholt.','Die Konzentration auf das Ziel bleibt während der gesamten Arbeit erhalten.']
    rows=[]
@@ -205,12 +227,15 @@ else:
  if kind=='nllb13' and hw['free_gb'] is not None and hw['free_gb']<3.5:st.warning(f"NLLB 1.3B a besoin d’environ 3,6 Go de RAM et seuls {hw['free_gb']} Go sont disponibles : fermez d’autres applications, ou choisissez le mode Équilibré.")
  if (src,dst) in SPECIALISTS and not has_specialist:st.caption('Un moteur spécialisé plus rapide existe pour cette paire : installez-le depuis la bibliothèque de moteurs (barre latérale).')
  if any(Path(f.name).suffix.lower()=='.pdf' for f in files) and target in ('Même format que le livre','pdf'):
-  st.caption('Les pages trop chargées ou numérisées restent en place. Leur traduction figure en annexe si le texte a pu être lu.')
- if st.button('Traduire',disabled=not files,type='primary'):
+  st.caption('Les pages scannées sont reconnues et remises en page lorsque leur structure le permet. Les pages complexes sont conservées avec une traduction en annexe si elles sont lisibles.')
+ if st.button('Traduire',disabled=not files or not ready,type='primary'):
   entries=glossary_load(gloss) if gloss!='Aucun' else []
   for f in files:
-   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss))
+   queue().add(f.name,f.getvalue(),dict(kind=kind,threads=threads,pair=[src,dst],src=src,dst=dst,beam={'Automatique':1,'Rapide':1,'Équilibré':2,'Approfondi':4}[quality],ocr=ocr,bilingual=bilingual,target=('pdf' if target=='Même format que le livre' and Path(f.name).suffix.lower()=='.pdf' else target),glossary=entries,glossary_name='' if gloss=='Aucun' else gloss),assistant=assistant)
   st.toast(f'{len(files)} document(s) ajouté(s) à la file')
+  if assistant and assistant['mode']=='openai':
+   st.session_state['review_round']=st.session_state.get('review_round',0)+1
+   st.rerun()
 
  def jobs_panel(jobs):
   for j in reversed(jobs):
@@ -218,9 +243,13 @@ else:
    with st.container(border=True):
     head=f"**{j['name']}** · {j['status']} · {label(j['options']['src']).split(' ·')[0]} → {label(j['options']['dst']).split(' ·')[0]} · {ENGINE_NAMES.get(j['options']['kind'],'NLLB')}"
     st.markdown(head)
-    if j['status']=='en cours' and (not total or j.get('phase')):
+    phase_active=j['status']=='en cours' and j.get('stage_total',0)>0
+    if phase_active:
+     page,count=j['stage_page'],j['stage_total']
+     st.progress(min(1.,(page-1)/count),text=f"{j['phase']} · {page}/{count} · {int(el//60)} min {int(el%60):02d} s")
+    elif j['status']=='en cours' and (not total or j.get('phase')):
      st.caption(j.get('phase') or 'Préparation du livre…')
-    if total:
+    if total and not phase_active:
      fraction=min(1.,j.get('fraction',done/total))
      st.progress(fraction,text=f'{100*fraction:.1f} % · {done}/{total} passages')
      if j['status']=='en cours' and j.get('eta') and fraction<1:
@@ -240,13 +269,24 @@ else:
     if rep.get('stats'):
      with st.expander('Rapport de contrôle'):
       s=rep['stats'];perf=rep.get('performance',{})
+      if 'jetons entrée API' in s:
+       cost=f" · environ {s['estimation USD']:.5f} USD hors taxes au tarif standard de décembre 2026" if 'estimation USD' in s else ''
+       st.caption(f"API · {s['jetons entrée API']} jetons en entrée · {s['jetons sortie API']} en sortie{cost}")
+      if s.get('relecture indisponible'):st.warning('Relecture indisponible. Traduction locale conservée. Vérifiez le modèle et la connexion choisie.')
+      if s.get('aucun extrait à relire'):st.caption('Aucun extrait adapté à une relecture ciblée.')
+      if s.get('extraits relus') or s.get('corrections appliquées') or s.get('corrections écartées'):
+       st.write(f"Relecture · {s.get('extraits relus',0)} extraits relus par IA · {s.get('corrections appliquées',0)} corrections appliquées · {s.get('corrections écartées',0)} écartées")
       if perf.get('device')=='cuda':st.caption('Calcul local sur GPU NVIDIA')
       if perf.get('device_fallback'):st.caption('GPU indisponible. Le processeur a pris le relais.')
       elif perf.get('device')=='cpu':st.caption(f"Calcul local sur CPU · {perf.get('workers',1)} groupe(s)")
       st.write(f"Phrases traduites : {s.get('phrases',0)} · depuis le cache : {s.get('cache',0)} · copiées telles quelles (ponctuation, nombres) : {s.get('copiés',0)}")
       st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · secours NLLB : {s.get('secours NLLB',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
+      if s.get('titres approfondis') or s.get('phrases courtes revérifiées') or s.get('phrases reliées entre pages'):
+       st.caption(f"Titres approfondis · {s.get('titres approfondis',0)}   —   Phrases courtes revérifiées · {s.get('phrases courtes revérifiées',0)}   —   Raccords entre pages · {s.get('phrases reliées entre pages',0)}")
       if s.get('mots reconstitués') or s.get('renvois de sommaire'):
        st.write(f"Mots reconstitués · {s.get('mots reconstitués',0)}   —   Renvois de sommaire préservés · {s.get('renvois de sommaire',0)}")
+      if s.get('pages OCR') or s.get('pages OCR en cache'):
+       st.write(f"Reconnaissance de texte · {s.get('pages OCR',0)} nouvelles pages · {s.get('pages OCR en cache',0)} récupérées · {s.get('scans en place',0)} remises en page")
       if s.get('pages en place') or s.get('pages en annexe'):
        st.write(f"Pages traitées sur place · {s.get('pages en place',0)}   —   Pages traduites en annexe · {s.get('pages en annexe',0)}")
       if s.get('paragraphes mixtes') or s.get('paragraphes fusionnés'):
@@ -264,6 +304,25 @@ else:
        st.write(f"À relire en priorité : {len(rep['relire'])} passage(s), les 5 % où le moteur est le moins sûr de lui (indicatif).")
        st.dataframe([{'Confiance':round(100*2.718281828**r['confiance']),'Source':r['source'],'Traduction':r['sortie']} for r in rep['relire']],use_container_width=True,height=220)
       st.download_button('Rapport complet (JSON)',json.dumps(rep,ensure_ascii=False,indent=1).encode('utf-8'),file_name=Path(j['name']).stem+'_rapport.json',key='json'+jid)
+      preview=ROOT/'jobs'/(jid+'.pairs.json')
+      source=ROOT/'jobs'/(jid+Path(j['name']).suffix.lower())
+      if j['status']=='terminé' and preview.is_file() and source.is_file() and st.toggle('Relire avec un fichier, sans API',key='assist'+jid):
+       o=j['options'];packet=review_packet(read_local_json(preview),o['src'],o['dst'],rep.get('issues',[]))
+       if not packet['passages']:st.caption('Aucun passage compatible avec la relecture ciblée.')
+       else:
+        st.caption('Le fichier contient jusqu’à 12 extraits à vérifier. Relisez-le avant de le partager. Transmettez-le à votre assistant avec la demande « Suis la consigne et rends-moi le fichier JSON de corrections ». Importez sa réponse ici.')
+        st.download_button('Exporter les extraits',json.dumps(packet,ensure_ascii=False,indent=2).encode(),file_name='relecture.json',key='out'+jid)
+        revised=st.file_uploader('Corrections reçues',type=['json'],key='in'+jid)
+        if revised:
+         try:
+          edits=read_edits(revised.getvalue(),packet)
+          if not edits:st.info('Aucune correction proposée.')
+          else:
+           st.dataframe([{'Avant':row['proposition'],'Après':edits[row['id']]} for row in packet['passages'] if row['id'] in edits],use_container_width=True)
+           if st.button('Créer une copie corrigée',key='rev'+jid):
+            queue().add(j['name'],source.read_bytes(),o,assistant={'mode':'file','edits':edits,'base':read_local_json(preview)});st.rerun()
+         except (ValueError,TypeError,RecursionError):st.error('Fichier invalide ou passages différents. Utilisez les extraits exportés depuis ce rapport.')
+
       if rep.get('performance'):
        perf=rep['performance']
        st.caption(f"Calcul du moteur principal · {perf.get('inference_seconds',0):.1f} s   —   Appels · {perf.get('inference_calls',0)}")
