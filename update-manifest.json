@@ -1,14 +1,14 @@
 {
-  "version": "1.8.0",
-  "commit": "5ef89623ef5294369044779c6a1a02e64e36d0ac",
+  "version": "1.9.0",
+  "commit": "6a3190188bf945eb5768e80cf2c2defe283de1c4",
   "files": {
-    "app.py": "f7d18c3b00cbfd65391b3366bd3590296bca3b20adde0ce01aeae5bf9d78bbb7",
-    "core.py": "49703a35b4d65dac30fc7030e61978c9f84b4ed573c76920015d00d896466618",
-    "workshop.py": "db18285da86bd664b7fc711ba5d259f0caab98adce4defca8c682011a28e9511",
+    "app.py": "3ee18f26d3349b49f4e3ac0425595aa0f29969fed7413b9c5c2c98829e6f964c",
+    "core.py": "42cf27e45150132d0d042fecdd0d5a8d60d7a2c70a5601bd3cf1290f921abecb",
+    "workshop.py": "c78301d74c7a4db6aae38b499697e48c69896b169865aad5b2f7a18a7aadce55",
     "setup_model.py": "2931b55ffc8f9d62134c0b1e4b02038dbf46bb0629d6dad6ce206b3b02415647",
-    "updater.py": "f2d04eb90cbbe205fb7bf407279ba03875c40953596c35c397da00c096a0359e",
+    "updater.py": "87d6fbf72dd00544504254af9b2cd72fd449da0adbe85432717396a320539230",
     "assets/style.css": "d39cbe42382adeac0c3e6b1f52d1fe3f98dd89fc0c8677c1791025fb0d82aa82",
     "assets/sky.jpg": "69eae46cf45b481aa322bfa058523bbccc1786cfab74ab26de6d8baad65929b9",
-    "README.txt": "54640ab4e807311269ac64a5c0000e81473c8089f82a44099bfd0041249f3b43"
+    "README.txt": "3f9e457b4f18af3a075852f1d51d04eca70f2a8708caa070a0460a2c1e7eaabd"
   }
 }
