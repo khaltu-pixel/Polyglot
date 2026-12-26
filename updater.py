@@ -3,7 +3,7 @@ Local data is never touched: model/, cache.sqlite3, .venv/, jobs/, traductions/.
 import hashlib,json,os,re,shutil,tempfile,urllib.request
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-VERSION='1.8.0'
+VERSION='1.9.0'
 BASE='https://raw.githubusercontent.com/khaltu-pixel/Polyglot/'
 # Application files only. New top-level modules and assets may be added by later versions.
 ALLOWED=re.compile(r'[a-z][a-z0-9_]*\.py|assets/[A-Za-z0-9_.-]+\.(css|jpg|png|svg)|README\.txt')
@@ -180,8 +180,12 @@ from functools import lru_cache
 
 _COUNTERS=set("""segments|passages anticipés|phrases|cache|copiés|reprises|redécoupages|secours NLLB|signalés|non traduits|phrases courtes revérifiées|phrases courtes révisées|titres approfondis|mots reconstitués|mots revérifiés|mots révisés|renvois de sommaire|termes du glossaire respectés|termes du glossaire réimposés|termes du glossaire non appliqués|mises en forme replacées|mises en forme non replacées|style alignement|style typographie|style original|style texte|style chevauchement|style sans correspondance|paragraphes mixtes|paragraphes fusionnés|pages OCR|pages OCR en cache|pages en place|scans en place|pages en annexe|couvertures annotées|phrases reliées entre pages|mises en page incompatibles|en-têtes harmonisés|renvois indisponibles|passages locaux|admissibles|hors ligne requis|secours temporaire|jetons Groq|inchangés Groq|corrections Groq|hors budget Groq|budget lots Groq|caractères Microsoft|caractères estimés Microsoft|caractères mesurés Microsoft|caractères incertains Microsoft|extraits relus|corrections appliquées|corrections écartées|relecture indisponible|jetons entrée API|jetons sortie API|Relecture Groq|réponses Groq|réponses Microsoft|passages en attente|validation Groq|corrections proposées Groq|rejets mémorisés Microsoft""".split('|'))
 _COUNTERS.update(x+' '+p for p in ('Groq','Microsoft') for x in ('requêtes','cache','Traduction','passages écartés','attente ms','nouvelles tentatives'))
+_COUNTERS.update({'motifs conservés','choix multiples','alternatives retenues','phrases approfondies','phrases révisées','termes revérifiés',
+ 'termes harmonisés','termes observés','variantes à vérifier','indices à vérifier','relectures avec contexte',
+ 'alertes avant relecture','contrôle contextuel indisponible','anciennes alertes réexaminées'})
 _PHASES=('setup','read','translate','azure','groq','local','layout','review','convert','save','reuse')
 _REASONS=set('protected overlap remaining primary review invalid disabled network timeout rate server auth budget size deferred meter internal exhausted minute hour tokens retry vide contrôle balisage ajout lignes heure nombres inchangé écart omission répétition tronqué glossaire'.split())|{'non traduit'}
+_REASONS.update({'signe','contexte','négation','chiffres ajoutés','caractère illisible','sigle','dérive','terminologie'})
 _EXT=set('epub pdf txt html htm xhtml htmlz pptx docx srt odt md mobi azw3 rtf fb2'.split())
 _STATUS=('terminé','erreur','annulé','en pause','interrompu')
 _ENGINE=('opus','nllb','nllb13')
@@ -336,6 +340,9 @@ def analyse(reports):
     engines[k]['réponses']+=e.get('items',0);engines[k]['lots']+=1;engines[k]['caractères']+=e.get('chars',0);engines[k]['réseau ms']+=e.get('ms',0)
   for provider,c in [('azure','Traduction Microsoft'),('groq','Traduction Groq'),('local','passages locaux')]:
    engines[provider]['passages']+=stats.get(c,stats.get('segments',0) if provider=='local' and not r['services'] else 0)
+  for name in ('alternatives retenues','phrases révisées','termes harmonisés'):
+   engines['local'][name]+=stats.get(name,0)
+  engines['groq']['avec contexte']+=stats.get('relectures avec contexte',0)
   engines['groq']['relus']=engines['groq']['relus']+stats.get('Relecture Groq',0)
   engines['groq']['corrigés']+=stats.get('corrections Groq',0)
   if f['reused'] or f['resumed'] or any(stats.get(x) for x in ('cache','cache Microsoft','cache Groq','pages OCR en cache')):continue

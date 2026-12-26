@@ -1,8 +1,16 @@
-# PolyGLT 1.8.0
+# PolyGLT 1.9.0
 
 Déposez un livre, choisissez les langues et le format de sortie, puis cliquez sur le bouton de traduction. PolyGLT fonctionne hors ligne avec OPUS-MT et NLLB avant toute activation de service.
 
 **Mise à jour** — Dans votre installation existante, ouvrez **Centre de contrôle → Rechercher une mise à jour → Installer la mise à jour**, puis relancez le programme. L’adresse du dépôt reste inchangée pour les installations précédentes.
+
+## Contrôles de la version 1.9
+
+Les moteurs locaux comparent plusieurs hypothèses quand la première semble fautive. Une seconde lecture ciblée vise les phrases de prose incertaines. Les contrôles portent notamment sur les chiffres, les signes et les négations. Leur couverture dépend de la langue. Les variantes terminologiques sont repérées à l’intérieur de chaque livre. Un glossaire explicite garde la priorité.
+
+Lorsque vous activez Groq, une relecture peut inclure jusqu’à 90 caractères du passage voisin de chaque côté et des suggestions terminologiques propres à ce livre. Les passages protégés et les éléments du glossaire restent exclus du contexte envoyé. Cette mémoire disparaît en fin de travail. La clé de cache des relectures tient compte du contexte. Les textes et les exemples ne figurent pas dans les rapports techniques.
+
+Relancez la traduction pour bénéficier de ces contrôles sur un livre déjà traité. Les fichiers déjà exportés restent intacts. Les modèles installés sont réutilisés sans réentraînement et sans nouveau service. Le détail des essais figure dans [les mesures de qualité et de vitesse](BENCHMARKS.md).
 
 ## Traduction et suivi
 

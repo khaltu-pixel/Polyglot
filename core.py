@@ -339,6 +339,89 @@ def missing_numbers(src,out):
   if any(re.search(r'\b'+w+r's?\b',low) for w in _NUMBER_WORDS.get(n.lstrip('0') or '0','').split()):del missing[n]
  return missing
 
+# Conservative signals for choosing between competing translations. A missing
+# surface marker is not a semantic verdict (e.g. "not possible" -> "impossible").
+_NEGATION={
+ 'eng':r"\b(?:not|never|neither|cannot|nobody|nothing|without|nowhere|none)\b|n['’]t\b",
+ 'deu':r'\b(?:nicht|nie|niemals|kein(?:e|em|en|er|es)?|niemand|nichts|ohne|weder)\b',
+ 'fra':r"\b(?:pas|aucun[es]*|jamais|sans|ni|rien|nullement|nul[les]*|non|impossible|interdit[es]*|personne)\b|\b(?:ne\b|n['’]).{0,70}\b(?:plus|guère|point)\b",
+ 'spa':r'\b(?:no|nunca|jamás|nadie|sin|ni|nada|ningún|ninguna|ninguno)\b',
+ 'ita':r'\b(?:non|mai|nessun[oa]?|senza|nessuno|niente|né)\b',
+ 'por':r'\b(?:não|nunca|ninguém|sem|nenhum[a]?|nada|nem)\b',
+ 'nld':r'\b(?:niet|geen|nooit|niemand|zonder|niets)\b'}
+_NEGATION={lang:re.compile(expr,re.I) for lang,expr in _NEGATION.items()}
+def lost_negation(a,b,src,dst):
+ left=_NEGATION.get(src[:3]);right=_NEGATION.get(dst[:3])
+ if not left or not right or not left.search(a) or right.search(b):return False
+ # Avoid common traps (negation used for emphasis, restrictions and noun senses).
+ if dst[:3]=='fra' and re.search(r"\bne\s+(?:pouv\w+|peu\w+|peut|puisse\w*|saurai\w+|cess\w+)\b(?![^.!?]+\bque\b)",b,re.I):return False
+ if src[:3]=='fra' and not re.search(r"\b(?:ne\b|n['’]|aucun[es]*\b|jamais\b|sans\b|ni\b|rien\b)",a,re.I):return False
+ return not re.search(r"\b(?:not only|nicht nur|pas seulement|no solo|non solo|não só|niet alleen)\b",a,re.I)
+
+# Allow only unambiguous single number names. Do not equate "twenty five"
+# with "5", "five hundred" with "5" or a serial number with prose.
+_NUM_NAMES={
+ 'eng':'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty',
+ 'deu':'null eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn zwanzig',
+ 'fra':'zéro un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize dix-sept dix-huit dix-neuf vingt',
+ 'spa':'cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve veinte',
+ 'ita':'zero uno due tre quattro cinque sei sette otto nove dieci undici dodici tredici quattordici quindici sedici diciassette diciotto diciannove venti',
+ 'por':'zero um dois três quatro cinco seis sete oito nove dez onze doze treze quatorze quinze dezesseis dezessete dezoito dezenove vinte'}
+_NUM_NAMES={k:{w:str(i) for i,w in enumerate(v.split())} for k,v in _NUM_NAMES.items()}
+_MAGNITUDE=set('hundred thousand million billion trillion cent cents mille millions milliard milliards hundert tausend millionen milliarden mil cien cientos milión millones cento mille mila milhões'.split())
+def _written_digits(t,language):
+ names=_NUM_NAMES.get(language[:3],{})
+ words=re.findall(r"\w+(?:[-‑]\w+)*|[^\s]",t.casefold().replace('‑','-'))
+ other=set('thirty forty fifty sixty seventy eighty ninety trente quarante cinquante soixante septante huitante nonante'.split())
+ numbers=Counter()
+ for i,w in enumerate(words):
+  if w not in names or names[w]=='1':continue
+  if any(k in names or k.isdigit() or k in _MAGNITUDE or k in other for k in words[max(0,i-1):i]+words[i+1:i+2]):continue
+  numbers[names[w]]+=1
+ return numbers
+
+def _equivalent_digits(a,b,src,dst):
+ left,right=_numbers(a),_numbers(b)
+ if left==right:return True
+ # Do not silently accept spelt-out replacements of source identifiers,
+ # decimals, years, negative signs, percentages, page numbers or currency.
+ if left-right or not right-left:return False
+ diff=right-left
+ if re.search(r'(?:[.,:/+\-€£$%]\s*\d|\d\s*(?:[.,:/]\d|[%€£$]))',b):return False
+ spelled=_written_digits(a,src)-_written_digits(b,dst)
+ return not (diff-spelled)
+
+def _signed_values(t):
+ return Counter(re.findall(r'(?<![\w\d])[\u2212-]\s*(\d+)(?!\d)',t))
+
+def _negative_changed(a,b):
+ # Avoid interpreting range separators as negative signs.
+ if not re.search(r'[−-]\s*\d',a+b):return False
+ clean=lambda t:re.sub(r'(?<=\d)\s*[-−]\s*(?=\d)',' ',t)
+ return _signed_values(clean(a))!=_signed_values(clean(b))
+
+def fidelity_flags(a,b,src,dst):
+ flags=set()
+ if lost_negation(a,b,src,dst):flags.add('négation')
+ if _negative_changed(a,b):flags.add('signe')
+ if any(c.isdigit() for c in b) and _numbers(b)-_numbers(_clock(a)) and not _equivalent_digits(a,b,src,dst):
+  # A translated clock or a number spelled out in the original is not necessarily new.
+  if not re.search(r"\d\s*(?:[h:]|a\.?m|p\.?m)",a+' '+b,re.I) and not _SPOKEN_TIME.search(a):
+   flags.add('chiffres ajoutés')
+ if '\ufffd' in b and '\ufffd' not in a:flags.add('caractère illisible')
+ return flags
+
+def _better_translation(source,first,second,src,dst,gain):
+ """Never trade an intact fact for a better decoder score."""
+ if second==first or quality_problem(source,second) or PROTECTED.findall(first)!=PROTECTED.findall(second):return False
+ if _numbers(first)!=_numbers(second) and _numbers(source)!=_numbers(second):return False
+ if len(first)>24 and not .72<=len(second)/len(first)<=1.44:return False
+ old=fidelity_flags(source,first,src,dst);new=fidelity_flags(source,second,src,dst)
+ if new-old:return False
+ if any(w in first and w not in second for w in re.findall(r'(?<!\w)[A-Z]{3,}(?!\w)',source)):return False
+ return gain>=.085 or (bool(old-new) and gain>=-.035)
+
+
 def new_report():
  return {'stats':Counter(),'issues':[]}
 
@@ -546,7 +629,7 @@ def _cuda_main(model):
  for line in sys.stdin.buffer:
   tokens,options=json.loads(line)
   result=decoder.translate_batch(tokens,**options)
-  rows=[[r.hypotheses[0],r.scores[0]] for r in result]
+  rows=[[r.hypotheses,r.scores] for r in result]
   sys.stdout.buffer.write(b'PG1 '+json.dumps(rows,allow_nan=False).encode()+b'\n')
   sys.stdout.buffer.flush()
 
@@ -582,7 +665,7 @@ class _CudaDecoder:
     if line.startswith(b'PG1 '):
      rows=json.loads(line[4:])
      if len(rows)!=len(tokens):break
-     return [SimpleNamespace(hypotheses=[tokens],scores=[float(score)]) for tokens,score in rows]
+     return [SimpleNamespace(hypotheses=hyps,scores=[float(x) for x in scores]) for hyps,scores in rows]
    raise RuntimeError('Calcul GPU interrompu')
   finally:watchdog.cancel()
 
@@ -669,6 +752,28 @@ def _word_vote(candidates,source):
  val=ranked[0][0]
  return val.capitalize() if source[0].isupper() else val
 
+def _repeated_clauses(text):
+ """A long exact refrain can make MT delete occurrences or loop. Decode
+ repeated units once but preserve all occurrences, including the final coda.
+ Only consider normalised prose and exact word boundaries, never partial matches."""
+ if len(text)<480 or PROTECTED.search(text):return [text]
+ words=text.split(' ')
+ if len(words)<24 or ' '.join(words)!=text:return [text]
+ for size in range(8,min(len(words)//3,160)+1):
+  if words[size]!=words[0] or words[size*2]!=words[0]:continue
+  prefix=words[:size]
+  if prefix!=words[size:2*size] or prefix!=words[2*size:3*size]:continue
+  if not any(w.endswith((',',':',';','!','?','—','–')) for w in prefix):continue
+  count=3
+  while words[count*size:(count+1)*size]==prefix:count+=1
+  if count*size<len(words):count-=1
+  unit=' '.join(prefix)
+  chunks=[unit]*count
+  if count*size<len(words):chunks.append(' '.join(words[count*size:]))
+  if ' '.join(chunks)==text:return chunks
+ return [text]
+
+
 def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  report=report if report is not None else new_report()
  stats=report['stats'];first_issue=len(report['issues'])
@@ -712,7 +817,14 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
  state=Counter()                             # 'lost': kept in the source language; 'nocache': do not cache
  prefix=getattr(self,'prefix','')
  special=set(getattr(self.tok,'all_special_tokens',None) or ())
+ # The DE-FR tokenizer is a joint Marian vocabulary. Match its canonical
+ # source pieces including unknowns and EOS. Use the regular tokenizer for
+ # inline special tokens, custom vocabularies and multilingual prefixes.
+ fast_spm=(opus_map and not prefix and getattr(self.tok,'spm_source',None)
+           and hasattr(self.tok,'spm_target') and hasattr(self.tok,'encoder') and hasattr(self.tok,'decoder'))
  def detok(h):
+  if fast_spm:
+   return self.tok.spm_target.decode_pieces([t for t in h if t not in special]).replace('▁',' ').strip()
   # same text as tok.decode(ids, skip_special_tokens=True) (checked on 600 FLORES outputs), 4-15x faster
   if special and hasattr(self.tok,'convert_tokens_to_string'):return self.tok.convert_tokens_to_string([t for t in h if t not in special]).strip()
   return self.tok.decode(self.tok.convert_tokens_to_ids(h),skip_special_tokens=True).strip()
@@ -722,7 +834,12 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   t=token_cache.get(s)
   if t is None:
    if len(token_cache)>20000:token_cache.clear()
-   t=token_cache[s]=self.tok.convert_ids_to_tokens(self.tok.encode((prefix+' ' if prefix else '')+model_input(s)))
+   v=model_input(s)
+   if fast_spm and '<' not in v and '>>' not in v:
+    vocab=self.tok.encoder
+    t=[piece if piece in vocab else self.tok.unk_token for piece in self.tok.spm_source.encode(v,out_type=str)]+[eos]
+   else:t=self.tok.convert_ids_to_tokens(self.tok.encode((prefix+' ' if prefix else '')+v))
+   token_cache[s]=t
   return list(t)
  def halves(s):
   """Cut near the middle, preferring punctuation, never inside a word. None if impossible."""
@@ -733,7 +850,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   cut=min(punct or ends,key=lambda e:abs(e-mid))
   a,b=s[:cut].strip(),s[cut:].strip()
   return (a,b) if a and b else None
- def infer(toks,b=None,max_len=None,**extra):
+ def infer(toks,b=None,max_len=None,sources=None,**extra):
   opts={'target_prefix':[[dst]]*len(toks),'use_vmap':vmap[0]} if kind=='nllb' else {}
   # A retry always has the entire OPUS vocabulary available.
   if opus_map and vmap[0] and b is None:opts['use_vmap']=True
@@ -741,7 +858,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   max_len=max_len or min(hard,3*max(len(t) for t in toks)+20)
   perf['inference_calls']+=1;perf['model_segments']+=len(toks);t0=time.perf_counter()
   # Split short lots evenly. A fixed token threshold often left the second worker idle.
-  max_batch=2048;batch_type='tokens'
+  max_batch=4096 if fast_spm and b is None and not isinstance(self.tr,_CudaDecoder) else 2048
+  batch_type='tokens'
+  if sources and (b or beam)>1 and max(map(len,toks))<=96:opts['num_hypotheses']=min(b or beam,3)
   if workers>1:
    batch_type='examples'
    max_batch=max(1,min((len(toks)+workers-1)//workers,2048//max(1,max(map(len,toks)))))
@@ -762,25 +881,47 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    return self.tr.translate_batch(toks,**options)
   try:
    try:res=call()
+   except MemoryError:
+    if max_batch<=2048:raise
+    max_batch=2048;perf['batch_fallback']=True;res=call()
    except (IndexError,RuntimeError) as ex:
     if not opts.get('use_vmap') or 'position' in str(ex).lower():raise
     vmap[0]=opts['use_vmap']=False;perf['vmap_off']=perf.get('vmap_off',0)+1;res=call()
   finally:perf['inference_seconds']+=time.perf_counter()-t0
   perf['generated_tokens']=perf.get('generated_tokens',0)+sum(len(r.hypotheses[0]) for r in res)
   outs=[];last_scores[:]=[(getattr(r,'scores',None) or [None])[0] for r in res]
-  for r in res:
-   h=list(r.hypotheses[0])
+  def decode(seq):
+   h=list(seq)
    if kind=='nllb' and h and h[0]==dst:h=h[1:]
    ended=bool(h) and h[-1]==eos
    if ended:h=h[:-1]
-   outs.append((detok(h),ended))
+   return detok(h),ended
+  for i,r in enumerate(res):
+   initial=decode(r.hypotheses[0])
+   # Beam search already computed these hypotheses. Only decode lower-ranked
+   # alternatives if the leading one shows observable evidence of a fault.
+   if sources and len(r.hypotheses)>1:
+    source=sources[i];fault=quality_problem(source,*initial)
+    if fault in ('nombres','vide','inchangé') or (not fault and fidelity_flags(source,initial[0],src,dst)):
+     stats['choix multiples']+=1
+     for rank,h in enumerate(r.hypotheses[1:],1):
+      other,ended=decode(h)
+      if not ended or quality_problem(source,other) or fidelity_flags(source,other,src,dst):continue
+      if PROTECTED.findall(source)!=PROTECTED.findall(other):continue
+      if re.findall(r'ZX[0-9]+',source)!=re.findall(r'ZX[0-9]+',other):continue
+      if not fault and not _better_translation(source,initial[0],other,src,dst,r.scores[rank]-r.scores[0]):continue
+      initial=(other,True);last_scores[i]=r.scores[rank];stats['alternatives retenues']+=1;break
+   outs.append(initial)
   return outs
  def safe_infer(toks,**kw):
   try:return infer(toks,**kw)
   except RuntimeError as ex:
    if 'position' not in str(ex).lower():raise
    if len(toks)==1:return [('',False)]
-   return [safe_infer([t],**kw)[0] for t in toks]
+   sources=kw.pop('sources',None)
+   single=[safe_infer([t],sources=[sources[i]] if sources else None,**kw)[0] for i,t in enumerate(toks)]
+   last_scores[:]=[None]*len(single)
+   return single
  def repair(s,out,problem,depth=0,retried=None):
   """Second chance for a suspicious sentence: wider beam, then split, then the NLLB fallback
   if one is set; else keep the best usable output and flag it, or the source text."""
@@ -788,7 +929,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   else:
    stats['reprises']+=1;perf['retries']+=1
    # full output budget only when the first answer was cut off; otherwise a looping retry stops early
-   out2,ended2=retried if retried is not None else safe_infer([tokens(s)],b=max(beam,4),max_len=hard if problem=='tronqué' else None,repetition_penalty=1.15)[0]
+   out2,ended2=retried if retried is not None else safe_infer([tokens(s)],sources=[s],b=max(beam,4),max_len=hard if problem=='tronqué' else None,repetition_penalty=1.15)[0]
    p2=quality_problem(s,out2,ended2)
    if p2 is None:return out2
   if p2 not in ('nombres','inchangé') and depth<3:          # unchanged text (another language?): splitting does not help
@@ -823,7 +964,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
     part=items[ix:ix+8]
     if len(part)<2:continue
     if stop and stop():raise Interrupted('Traduction suspendue')
-    vals=safe_infer([v for i,v in part],b=max(beam,4),max_len=hard if group=='cut' else None,repetition_penalty=1.15)
+    vals=safe_infer([v for i,v in part],sources=[meta[batch[i]][0] for i,v in part],b=max(beam,4),max_len=hard if group=='cut' else None,repetition_penalty=1.15)
     if len(vals)!=len(part):raise ValueError('Lot de reprise incomplet')
     ret.update((i,v) for (i,_),v in zip(part,vals))
     perf['grouped_retries']=perf.get('grouped_retries',0)+len(part)
@@ -921,21 +1062,49 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   # Focus the extra decoding budget on uncertain short sentences, in any document type.
   nonlocal review_budget
   if beam!=1 or not review_budget:return
-  cand=[i for i,(u,sc) in enumerate(zip(batch,scores)) if sc is not None and sc<-.63
-        and u not in headings and short_phrase(u) and not meta[u][1] and not meta[u][3]
-        and quality_problem(u,*results[i]) is None]
-  if not cand:return
-  cand=sorted(cand,key=scores.__getitem__)[:review_budget]
+  ranked=[]
+  for i,(u,sc) in enumerate(zip(batch,scores)):
+   if sc is None or u in headings or not short_phrase(u) or meta[u][1] or meta[u][3]:continue
+   flags=fidelity_flags(u,results[i][0],src,dst)
+   if (flags or sc<-.63) and not quality_problem(u,*results[i]):
+    ranked.append((not bool(flags),sc,i))
+  if not ranked:return
+  cand=[i for _,_,i in sorted(ranked)[:review_budget]]
   if stop and stop():raise Interrupted('Traduction suspendue')
   review_budget-=len(cand)
-  try:alts=safe_infer([pending[batch[i]] for i in cand],b=3)
+  try:alts=safe_infer([pending[batch[i]] for i in cand],sources=[batch[i] for i in cand],b=3)
   except (RuntimeError,MemoryError):return
   if len(alts)!=len(cand) or len(last_scores)!=len(cand):return
   stats['phrases courtes revérifiées']+=len(cand)
   for i,alt,sc in zip(cand,alts,last_scores):
-   if sc is None or sc<scores[i]+.09 or alt==results[i]:continue
-   if quality_problem(batch[i],*alt) is not None:continue
+   if sc is None or alt==results[i] or not alt[1]:continue
+   if quality_problem(batch[i],*alt) is not None or not _better_translation(batch[i],results[i][0],alt[0],src,dst,sc-scores[i]):continue
    results[i]=alt;scores[i]=sc;stats['phrases courtes révisées']+=1
+ def revisit_prose(batch,results,scores):
+  nonlocal prose_budget
+  if beam!=1 or not prose_budget:return
+  cand=[]
+  for i,(u,sc) in enumerate(zip(batch,scores)):
+   if sc is None or u in headings or meta[u][1] or meta[u][3] or short_phrase(u):continue
+   v,ended=results[i]
+   if not ended or len(pending[u])>96 or len(u)<30:continue
+   flags=fidelity_flags(u,v,src,dst)
+   if not flags and (sc>-.75 or (kind=='nllb' and len(pending)<128)):continue
+   if quality_problem(u,v):continue
+   cand.append((not bool(flags),sc,i))
+  ranked=[i for _,_,i in sorted(cand)[:prose_budget]]
+  if not ranked:return
+  if stop and stop():raise Interrupted('Traduction suspendue')
+  prose_budget-=len(ranked)
+  units=[batch[i] for i in ranked]
+  try:alts=safe_infer([pending[u] for u in units],sources=units,b=2)
+  except (RuntimeError,MemoryError):return
+  if len(alts)!=len(ranked) or len(last_scores)!=len(ranked):return
+  stats['phrases approfondies']+=len(ranked)
+  for i,(other,ended),sc in zip(ranked,alts,last_scores):
+   if not ended or sc is None:continue
+   if _better_translation(batch[i],results[i][0],other,src,dst,sc-scores[i]):
+    results[i]=(other,True);scores[i]=sc;stats['phrases révisées']+=1
  def second_opinion(batch,results,scores):
   if not opus_map:return
   samples=[];indices=[]
@@ -982,7 +1151,9 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
     out.append(('copy',marker.group()))
     norm=' '.join(clean_source(sent[marker.end():]).split())
     if not needs_model(PROTECTED.sub(' ',norm)):out.append(('copy',sent[marker.end():]));continue
-   stack=[norm];units=[]
+   repeated=_repeated_clauses(norm) if not rules else [norm]
+   if len(repeated)>1:stats['motifs conservés']+=len(repeated)-1
+   stack=list(reversed(repeated));units=[]
    while stack:
     u=stack.pop()
     if len(tokens(u))>limit:
@@ -999,6 +1170,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
   db.execute('create table if not exists translations(k text primary key,v text)')
   db.execute('create table if not exists confidence(k text primary key,s real)')
   db.execute('create table if not exists warnings(k text primary key, v text)')
+  db.execute('create table if not exists checked19(k text primary key) without rowid')
   for start in range(0,len(texts),CHUNK):
    if stop and stop():raise Interrupted('Traduction suspendue')
    keys={}
@@ -1018,12 +1190,17 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
    rows={};hashes=list(keys.values())
    for j in range(0,len(hashes),500):
     ks=hashes[j:j+500]
-    query='select t.k,t.v,c.s,w.v from translations t left join confidence c on c.k=t.k left join warnings w on w.k=t.k where t.k in ('+','.join('?'*len(ks))+')'
-    rows.update((k,(v,sc,warn)) for k,v,sc,warn in db.execute(query,ks))
+    query='select t.k,t.v,c.s,w.v,q.k from translations t left join checked19 q on q.k=t.k left join confidence c on c.k=t.k left join warnings w on w.k=t.k where t.k in ('+','.join('?'*len(ks))+')'
+    rows.update((k,(v,sc,warn,checked)) for k,v,sc,warn,checked in db.execute(query,ks))
    for u,k in keys.items():
     if k not in rows:
      pending[u]=tokens(meta[u][0]);continue
-    v,sc,warn=rows[k]
+    v,sc,warn,checked=rows[k]
+    # Migrate selectively. Keep ordinary cached translations from previous
+    # versions, and give old warnings and measurable risks one more chance.
+    if not checked and ((warn and warn!='[]') or (sc is not None and sc<-.75 and len(u)>30) or fidelity_flags(u,v,src,dst)):
+     stats['anciennes alertes réexaminées']+=1
+     pending[u]=tokens(meta[u][0]);continue
     if not v.strip() or (_has_letters(u) and not any(c.isalnum() for c in v)):
      pending[u]=tokens(meta[u][0]);continue
     values[u]=quote_comma(v,dst);stats['cache']+=1;perf['cache_hits']+=1
@@ -1044,6 +1221,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
       report['issues'].append({'type':'glossaire','source':u,'sortie':v,'terme':r['term']+' → '+r['target']});stats['termes du glossaire non appliqués']+=1
    # Similar lengths reduce padding; the original order is rebuilt from the plans.
    ordered=sorted(pending,key=lambda u:len(pending[u]))
+   prose_budget=min(16,max(1,len(pending)//55))
    review_budget=min(24,max(2,len(pending)//40))
    chunk_chars=sum(map(len,chunk))
    token_count=sum(len(t) for t in pending.values()) or 1
@@ -1083,6 +1261,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
      if layouts[0]!=layouts[1] and len(ordered)>=512 and token_count>=10000:
       probes=_probe_batches(ordered,pending,capacity,budget)
    ordered=deque(ordered)
+   if fast_spm and workers==1 and not isinstance(self.tr,_CudaDecoder):capacity,budget=160,5200
    while ordered or probes or titles:
     if stop and stop():raise Interrupted('Traduction suspendue')
     params={};testing=bool(probes)
@@ -1101,11 +1280,11 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
       n=len(pending[ordered[0]])
       if batch and size+n>budget:break
       batch.append(ordered.popleft());size+=n
-    try:results=safe_infer([pending[u] for u in batch],**params)
+    try:results=safe_infer([pending[u] for u in batch],sources=[meta[u][0] for u in batch],**params)
     except (RuntimeError,MemoryError):
      if workers==1:raise
      layout(1);perf['layout_fallback']=True
-     results=safe_infer([pending[u] for u in batch],**params)
+     results=safe_infer([pending[u] for u in batch],sources=[meta[u][0] for u in batch],**params)
     if testing:
      # Time just the decoder. Account for different target lengths on the paired lots.
      cost=(perf['inference_seconds']-seconds)/max(1,perf.get('generated_tokens',0)-generated+size*.25)
@@ -1119,6 +1298,7 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
     if len(results)!=len(batch):raise ValueError('Lot incomplet')
     scores=list(last_scores) if len(last_scores)==len(batch) else [None]*len(batch)
     revisit_short(batch,results,scores)
+    revisit_prose(batch,results,scores)
     second_opinion(batch,results,scores)
     problems=[quality_problem(meta[u][0],out,ended) for u,(out,ended) in zip(batch,results)]
     retries=grouped_retries(batch,problems)
@@ -1137,6 +1317,12 @@ def _translate_many(self,texts,src,dst,beam,progress,report=None,stop=None):
       # Glossary checks are already repeated on read. Other warnings must survive a resume.
       flags=[x for x in report['issues'][mark:] if x['type']!='glossaire']
       if flags or u not in conf:alerts.append((k,json.dumps(flags,ensure_ascii=False)))
+    if store:
+     replaced=[(k,) for k,v in store if k in rows]
+     if replaced:
+      db.executemany('delete from warnings where k=?',replaced)
+      db.executemany('delete from confidence where k=?',replaced)
+     db.executemany('insert or ignore into checked19 values (?)',[(k,) for k,v in store])
     db.executemany('insert or replace into translations values (?,?)',store)
     db.executemany('insert or replace into confidence values (?,?)',store_conf)
     db.executemany('insert or replace into warnings values (?,?)',alerts)

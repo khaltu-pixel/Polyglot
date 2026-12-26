@@ -3,7 +3,7 @@ import hashlib, importlib.util, json, subprocess, tempfile, unittest
 from pathlib import Path
 import updater
 HERE=Path(__file__).resolve().parent
-OLD={'1.7.0':'fcd58214c52f20fa4413df8f2400552452484f03','1.6.0':'010dc7a8eb1c72feff030e190181c348584e3e3a','1.5.0':'4db7e373594e82ae6c88048332fbb6a1bfb33d64','1.4.0':'bd22094c9b594b658357645bafd818f4786edc03','1.3.2':'9d432680c45040d2e6cf562c80f1154698db4e56','1.0.1':'8d068b59108973620da170745c96bee6bd13fcc9','1.1.1':'83ff61378186e3971288da9e80927dd844fb8fc4','1.2.0':'0be0ed0bea415a3b117d5e904a7e4bf51b5ac4e5'}   # updaters installed on users' machines
+OLD={'1.8.0':'5ef89623ef5294369044779c6a1a02e64e36d0ac','1.7.0':'fcd58214c52f20fa4413df8f2400552452484f03','1.6.0':'010dc7a8eb1c72feff030e190181c348584e3e3a','1.5.0':'4db7e373594e82ae6c88048332fbb6a1bfb33d64','1.4.0':'bd22094c9b594b658357645bafd818f4786edc03','1.3.2':'9d432680c45040d2e6cf562c80f1154698db4e56','1.0.1':'8d068b59108973620da170745c96bee6bd13fcc9','1.1.1':'83ff61378186e3971288da9e80927dd844fb8fc4','1.2.0':'0be0ed0bea415a3b117d5e904a7e4bf51b5ac4e5'}   # updaters installed on users' machines
 
 def manifest(files,version='9.9.9'):
  return {'version':version,'commit':'0'*40,'files':{f:hashlib.sha256((HERE/f).read_bytes()).hexdigest() for f in files}}
@@ -57,7 +57,7 @@ class Updater(unittest.TestCase):
     m=manifest(['core.py']);m['files'][evil]='0'*64
     with self.assertRaises(ValueError):updater.install(m,root)
  def test_release_installs_with_the_published_updaters(self):
-  """The real 1.0.1, 1.1.1, 1.2.0, 1.3.2, 1.4.0, 1.5.0, 1.6.0 and 1.7.0 updaters must accept the files listed in update-manifest.json."""
+  """The real 1.0.1, 1.1.1, 1.2.0, 1.3.2, 1.4.0, 1.5.0, 1.6.0, 1.7.0 and 1.8.0 updaters must accept the files listed in update-manifest.json."""
   for version,commit in OLD.items():
    with self.subTest(version):
     try:old=subprocess.run(['git','-C',str(HERE),'show',f'{commit}:updater.py'],capture_output=True,check=True).stdout

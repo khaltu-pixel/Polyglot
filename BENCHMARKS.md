@@ -1,3 +1,35 @@
+# PolyGLT 1.9.0 — essais des moteurs locaux
+
+## Temps et fidélité à une référence
+
+Mesures sur CPU Linux x86-64, deux fils de calcul, CTranslate2 INT8. OPUS-MT a traduit les 400 premières lignes allemandes de FLORES-200 devtest et NLLB-200 600M les 48 premières lignes anglaises. La référence est la ligne française correspondante. Chaque version a traité les mêmes entrées, avec les mêmes modèles et un cache temporaire vide, puis les a retraduites avec ce cache. Le chronomètre couvre `Engine.translate_many` après chargement du modèle. La lecture, la mise en page, les appels réseau et la vérification terminologique du document entier sont exclus.
+
+| Moteur et direction | Cache vide 1.8 → 1.9 | Cache rempli 1.8 → 1.9 | chrF2 1.8 → 1.9 | BLEU 1.8 → 1.9 |
+|---|---:|---:|---:|---:|
+| OPUS-MT allemand → français | 11,879 → 11,106 s | 0,151 → 0,065 s | 60,59 → 60,63 | 33,27 → 33,29 |
+| NLLB anglais → français | 10,430 → 10,067 s | 0,011 → 0,014 s | 71,09 → 71,09 | 50,18 → 50,18 |
+
+Les temps sont les médianes de trois essais par version en alternant l’ordre de passage. Cache vide, les durées baissent de 6,5 % et de 3,5 %. Les plages se chevauchent. Pour OPUS elles vont de 11,617 à 11,989 s en 1.8 et de 10,884 à 11,913 s en 1.9. Pour NLLB elles vont de 9,929 à 10,602 s et de 9,724 à 10,345 s. Cache rempli, NLLB prend 3 ms de plus en médiane. Le second passage redonne le même texte sans appel au modèle. Ces petits échantillons ne permettent pas de prédire le temps d’un livre entier sur Mac ou Windows.
+
+Lors du dernier essai comparatif, 2 des 400 sorties allemandes ont changé et aucune des 48 sorties anglaises. La relecture des deux différences montre un changement mineur de formulation et, dans l’autre cas, un gain de précision avec une erreur d’accord encore présente. Les scores automatiques SacreBLEU 2.6.0 mesurent la proximité avec une référence. Ils ne suffisent pas à établir une amélioration linguistique générale. Après les derniers ajustements de la relecture, une vérification sur un autre environnement a reproduit les scores 1.9. Les durées de ce contrôle sont exclues de la comparaison.
+
+## Reproduire la mesure
+
+Installer les modèles correspondants, placer les fichiers alignés dans le répertoire de travail et rendre `sacrebleu==2.6.0` disponible dans l’environnement de test. Cette dépendance est facultative pour le développement. Pour comparer à la 1.8, utiliser une copie du même script dans le dossier de cette version. Alterner les versions avec un essai à la fois pour reproduire l’ordre du test.
+
+```sh
+python bench_quality.py deu_Latn.devtest fra_Latn.devtest --limit 400 --trials 3
+python bench_quality.py eng_Latn.devtest fra_Latn.devtest --src eng_Latn --engine nllb --limit 48 --trials 3
+```
+
+## Vérifications complémentaires
+
+La suite couvre les négations, les nombres, la conservation de répétitions longues, les glossaires, le choix entre plusieurs hypothèses, la séparation des contextes en cache et le filtrage des rapports. Un PDF synthétique de 45 pages a conservé ses 45 horaires avec le modèle NLLB local. Le deuxième traitement a réutilisé les 45 réponses de relecture simulées. Les services Microsoft et Groq ont été simulés pour les essais de régression. Aucun gain de débit ou de qualité chez ces fournisseurs n’est déduit de ces simulations.
+
+Les programmes de mise à jour de neuf versions publiées entre 1.0.1 et 1.8.0 ont été vérifiés dans des installations temporaires, avec téléchargement simulé des fichiers de la version cible. Les modèles, travaux, glossaires, traductions, rapports et caches témoins ont été conservés.
+
+---
+
 # PolyGLT 1.8.0 — moteur en ligne et suivi
 
 ## Débit sur des textes synthétiques

@@ -1,4 +1,4 @@
-PolyGLT 1.8.0 — Traduction automatique de livres et de documents
+PolyGLT 1.9.0 — Traduction automatique de livres et de documents
 
 Prise en main
 1. Déposez le livre et indiquez la langue de départ et la langue d’arrivée.
@@ -23,6 +23,26 @@ Sans service activé, la traduction est locale. Les fichiers d’origine, les
 résultats, le cache et les rapports peuvent contenir du texte privé.
 Ne les ajoutez pas à un dépôt partagé. Usage personnel non commercial avec
 NLLB-200, sous licence CC BY-NC 4.0. Les autres moteurs ont leurs propres licences.
+
+Nouveautés en 1.9
+• Utilisez le mode automatique comme avant. Sur ordinateur, les moteurs
+  comparent des hypothèses déjà calculées et consacrent une seconde recherche
+  à certaines phrases incertaines. Des contrôles ciblent les écarts de chiffres,
+  les signes moins, les négations et certains sigles. Les langues et tournures
+  couvertes varient. Une alerte appelle une relecture.
+• Les traductions récurrentes servent de repères à l’intérieur du livre.
+  Un glossaire explicite reste prioritaire. En mode local rapide, un second
+  décodage peut harmoniser un terme isolé si le modèle confirme la variante
+  et conserve le reste de la phrase. La préférence disparaît en fin de travail.
+• Si Groq est activé pour la relecture, il peut aussi recevoir les extraits
+  voisins admissibles (90 caractères de chaque côté), des indices de contrôle
+  et des correspondances observées dans le livre. Le contexte est compris
+  dans le budget du lot. Les relectures liées à un autre contexte sont
+  recalculées. Les rapports techniques excluent les extraits et les termes.
+• Les modèles installés restent inchangés. Aucun abonnement supplémentaire.
+  Le cache local conserve les résultats ordinaires et réexamine sélectivement
+  les entrées anciennes signalées ou suspectes. Un livre déjà exporté reste
+  intact. Lancez une nouvelle traduction pour appliquer les nouveaux contrôles.
 
 Historique et confidentialité
 • Dans Atelier → Historique, consultez les performances et les incidents.
@@ -71,7 +91,7 @@ Comment le mode automatique travaille
   traduit d’abord, puis Groq relit en priorité les passages signalés et incertains.
   Le budget de relecture varie de 3 à 18 appels selon le volume. Un lot
   contient au plus 16 passages et 4 650 caractères, versions source et cible
-  comprises. Une validation sans changement est distinguée d’une correction.
+  et éventuels indices de contexte compris. Une validation sans changement est distinguée d’une correction.
 • Microsoft reçoit jusqu’à 1 000 textes par lot, avec un maximum de 16 650
   caractères en F0 et 40 000 en S1 à S4. Le profil gratuit est présélectionné.
   Conservez la région de la ressource et choisissez un profil payant uniquement

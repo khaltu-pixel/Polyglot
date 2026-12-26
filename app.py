@@ -8,7 +8,7 @@ from workshop import FORMATS,CONVERT_INPUT,CONVERT_OUTPUT,convert,calibre,Queue,
 ROOT=Path(__file__).resolve().parent
 st.set_page_config(page_title='PolyGLT',page_icon='✧',layout='wide',initial_sidebar_state='collapsed')
 st.markdown((ROOT/'assets/style.css').read_text(encoding='utf-8').replace('SKY_DATA',base64.b64encode((ROOT/'assets/sky.jpg').read_bytes()).decode()),unsafe_allow_html=True)
-st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>PolyGLT</span><small>1.8  ·  LIVRES</small></div>',unsafe_allow_html=True)
+st.markdown('<div class="night"><i></i><i></i><i></i></div><div class="mast"><span class="mark">◉</span><span>PolyGLT</span><small>1.9  ·  LIVRES</small></div>',unsafe_allow_html=True)
 
 class Loader:
  """Keeps at most ONE model in memory (8 GB machines): loading another unloads the previous one."""
@@ -409,9 +409,9 @@ else:
   names=' + '.join(PROVIDERS[k] for k in ('azure','groq') if k in selected)
   launch='Traduire avec '+names
   if len(selected)==2:
-   st.caption('Microsoft reçoit le texte à traduire. Groq reçoit des extraits pour relecture ou le texte court si Microsoft est indisponible. Repli local automatique.')
+   st.caption('Microsoft reçoit le texte à traduire. Groq reçoit des extraits avec leur contexte pour relecture ou le texte court si Microsoft est indisponible. Repli local automatique.')
   elif 'groq' in selected:
-   st.caption('Groq reçoit les textes courts à traduire. Pour les livres, le moteur local traduit et Groq relit les passages prioritaires. Repli local automatique.')
+   st.caption('Groq reçoit les textes courts à traduire. Pour les livres, le moteur local traduit et Groq relit les passages prioritaires avec de courts extraits voisins. Repli local automatique.')
   else:st.caption('Le texte à traduire est envoyé à Microsoft par lots. Repli local automatique.')
  elif connections and not assistant:st.caption('Hors ligne · aucun texte transmis.')
  if st.button(launch,disabled=not files or not ready,type='primary'):
@@ -512,6 +512,12 @@ else:
       elif perf.get('device')=='cpu':st.caption(f"Calcul local sur CPU · {perf.get('workers',1)} groupe(s)")
       st.write(f"Phrases traduites : {s.get('phrases',0)} · depuis le cache : {s.get('cache',0)} · copiées telles quelles (ponctuation, nombres) : {s.get('copiés',0)}")
       st.write(f"Reprises automatiques : {s.get('reprises',0)} · redécoupages : {s.get('redécoupages',0)} · secours NLLB : {s.get('secours NLLB',0)} · signalées : {s.get('signalés',0)} · laissées en langue source : {s.get('non traduits',0)}")
+      if s.get('phrases approfondies') or s.get('choix multiples'):
+       st.caption(f"Contrôle local · {s.get('phrases approfondies',0)} phrases réexaminées · {s.get('phrases révisées',0)} révisions · {s.get('alternatives retenues',0)} autres hypothèses retenues")
+      if s.get('termes observés') or s.get('relectures avec contexte'):
+       st.caption(f"Cohérence du livre · {s.get('termes observés',0)} termes récurrents · {s.get('termes harmonisés',0)} harmonisations · {s.get('variantes à vérifier',0)} variantes à vérifier · {s.get('relectures avec contexte',0)} relectures Groq avec contexte")
+      if s.get('indices à vérifier'):
+       st.caption('Les alertes de sens et de terminologie sont des indices. Une variante ou une négation reformulée peut être correcte.')
       if s.get('titres approfondis') or s.get('phrases courtes revérifiées') or s.get('phrases reliées entre pages'):
        st.caption(f"Titres approfondis · {s.get('titres approfondis',0)}   —   Phrases courtes revérifiées · {s.get('phrases courtes revérifiées',0)}   —   Raccords entre pages · {s.get('phrases reliées entre pages',0)}")
       if s.get('mots reconstitués') or s.get('renvois de sommaire'):
